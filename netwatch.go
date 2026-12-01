@@ -57,6 +57,10 @@ type NetWatch struct {
 	meshFrom   time.Time         // when point watching began; availability counts from here
 	savedUnits map[string]string // units as last written to mesh.json
 	meshDown   map[string]*meshState
+
+	home   string    // the main Google Wifi unit's address: the server's gateway when it's on the home network
+	away   bool      // the server is on some other network (its gateway isn't home)
+	awayAt time.Time // when it left
 }
 
 type meshState struct {
@@ -83,8 +87,9 @@ type NetSample struct {
 	Router   *Hop      `json:"router,omitempty"`
 	ISP      *Hop      `json:"isp,omitempty"`
 	Internet *Hop      `json:"internet,omitempty"`
-	DNSms    int       `json:"dns"`              // -1 when lookups fail
-	Points   []Hop     `json:"points,omitempty"` // each mesh Wi-Fi point (pinging one crosses the mesh link)
+	DNSms    int       `json:"dns"`               // -1 when lookups fail
+	Points   []Hop     `json:"points,omitempty"`  // each mesh Wi-Fi point (pinging one crosses the mesh link)
+	OffHome  bool      `json:"offHome,omitempty"` // the server was on another network, so these hops aren't the house's
 }
 
 // MeshDrop is one stretch of a Wi-Fi point being unreachable.
@@ -158,6 +163,7 @@ func newNetWatch(stateDir string, lan *Network, events *Events) *NetWatch {
 	}
 	w.meshLog, w.meshFrom = saved.Drops, saved.Since
 	w.savedUnits = saved.Units
+	w.home = saved.Home
 	for ip, name := range saved.Units {
 		w.routers[ip] = &RouterInfo{IP: ip, Name: name}
 	}
@@ -206,8 +212,9 @@ func (w *NetWatch) tick(ctx context.Context, now time.Time) {
 		w.mu.Unlock()
 	}
 
+	w.trackGateway(gw, now)
 	w.mu.Lock()
-	upstream, isp := "", w.ispHop
+	upstream, isp, away := "", w.ispHop, w.away
 	var points []RouterInfo
 	for _, r := range w.routers {
 		if r.Root && r.upstream != "" {
@@ -220,7 +227,7 @@ func (w *NetWatch) tick(ctx context.Context, now time.Time) {
 	w.mu.Unlock()
 	sort.Slice(points, func(i, j int) bool { return points[i].Name < points[j].Name })
 
-	s := NetSample{T: now.Truncate(time.Second)}
+	s := NetSample{T: now.Truncate(time.Second), OffHome: away}
 	var wg sync.WaitGroup
 	do := func(dst **Hop, host string) {
 		if host == "" {
@@ -389,6 +396,10 @@ func (w *NetWatch) read(since time.Time) []NetSample {
 // it doesn't, it's that router, whatever happens further out.
 func Diagnose(s NetSample) (ok bool, words string) {
 	switch {
+	case s.OffHome:
+		return false, "The server is on a different Wi-Fi network, not the home Google Wifi, so it can't see the house"
+	case lossy(s.Wifi, 60) && upPoint(s, 60) != "":
+		return false, upPoint(s, 60) + " can't reach Main Wifi: anything connected through it is offline, including the server"
 	case s.Wifi != nil && !s.Wifi.ok():
 		return false, "Can't reach the Google Wifi from the server (could be the server's own Wi-Fi)"
 	case s.Router != nil && !s.Router.ok() && (s.Internet == nil || !s.Internet.ok()):
@@ -413,12 +424,13 @@ type meshFile struct {
 	Since time.Time         `json:"since"`
 	Drops []MeshDrop        `json:"drops"`
 	Units map[string]string `json:"units,omitempty"` // ip -> name: the points to watch from the first minute after a restart
+	Home  string            `json:"home,omitempty"`  // the main unit's address, so a restart knows the home network
 }
 
 func (w *NetWatch) saveMesh() {
 	w.mu.Lock()
 	w.savedUnits = w.unitList()
-	b, _ := json.MarshalIndent(meshFile{Since: w.meshFrom, Drops: w.meshLog, Units: w.unitList()}, "", " ")
+	b, _ := json.MarshalIndent(meshFile{Since: w.meshFrom, Drops: w.meshLog, Units: w.unitList(), Home: w.home}, "", " ")
 	w.mu.Unlock()
 	if w.meshPath != "" {
 		os.WriteFile(w.meshPath, b, 0o600)
@@ -432,6 +444,94 @@ func downPoint(s NetSample) string {
 		}
 	}
 	return ""
+}
+
+// lossy: the hop was probed and lost at least pct percent.
+func lossy(h *Hop, pct int) bool { return h != nil && h.Loss >= pct }
+
+// upPoint is a Wi-Fi point that answers well while the main unit doesn't. The server
+// can only reach a point without the main unit when it's connected through that point,
+// so the point's own link to the main unit is what failed.
+func upPoint(s NetSample, pct int) string {
+	for _, p := range s.Points {
+		if p.Loss < pct {
+			return p.Name
+		}
+	}
+	return ""
+}
+
+// cause names where one minute's sample broke: the first step that lost most of its
+// pings. local means the problem was inside the house (the internet itself may have
+// been fine).
+func cause(s NetSample) (why string, local bool) {
+	const bad = 40
+	switch {
+	case s.OffHome:
+		return "the server was on a different Wi-Fi network", true
+	case lossy(s.Wifi, bad) && upPoint(s, bad) != "":
+		return upPoint(s, bad) + " lost its link to Main Wifi (the server connects through it)", true
+	case lossy(s.Wifi, bad):
+		return "the server lost its Wi-Fi connection", true
+	case lossy(s.Router, bad):
+		return "the router Google Wifi plugs into stopped answering", false
+	case lossy(s.ISP, bad):
+		return "the ISP stopped answering", false
+	case lossy(s.Internet, bad):
+		return "the internet past the ISP stopped answering", false
+	}
+	return "", false
+}
+
+// Blame says what most often broke in the samples from start to end: the reason for an
+// outage the internet monitor saw. Empty if the samples don't show one.
+func (w *NetWatch) Blame(start, end time.Time) (why string, local bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	count := map[string]int{}
+	isLocal := map[string]bool{}
+	for _, s := range w.samples {
+		if s.T.Before(start.Add(-time.Minute)) || s.T.After(end) {
+			continue
+		}
+		if c, l := cause(s); c != "" {
+			count[c]++
+			isLocal[c] = l
+		}
+	}
+	best := 0
+	for c, n := range count {
+		if n > best || (n == best && c < why) {
+			why, best = c, n
+		}
+	}
+	return why, isLocal[why]
+}
+
+// trackGateway notices the server moving off the home network (it joined some other
+// Wi-Fi) and coming back, and says so in the feed: while it's away hometron can't see
+// the house's devices, the Google Wifi units, or the chime speaker.
+func (w *NetWatch) trackGateway(gw string, now time.Time) {
+	if gw == "" {
+		return
+	}
+	var post *Event
+	w.mu.Lock()
+	switch {
+	case w.home == "":
+	case gw != w.home && !w.away:
+		w.away, w.awayAt = true, now
+		post = &Event{Time: now, DeviceID: "net:server", Kind: "network",
+			Device: "The server left the home Wi-Fi and joined another network (router " + gw + "): it can't see the house until it's back"}
+	case gw == w.home && w.away:
+		w.away = false
+		post = &Event{Time: now, DeviceID: "net:server", Kind: "network",
+			Device: "The server is back on the home Wi-Fi (away " + shortDur(now.Sub(w.awayAt)) + ")"}
+	}
+	w.mu.Unlock()
+	if post != nil && w.events != nil {
+		w.events.Post(*post)
+	}
 }
 
 // ---------- Google Wifi units ----------
@@ -481,6 +581,10 @@ func (w *NetWatch) checkRouters(ctx context.Context, gw string, now time.Time) {
 		}
 		restarted := r.UptimeSec > 0 && st.System.Uptime < r.UptimeSec
 		r.Root = st.System.GroupRole == "root" || ip == gw
+		learned := false
+		if r.Root && ip == gw && w.home != ip {
+			w.home, learned = ip, true
+		}
 		r.UptimeSec, r.Firmware, r.Seen = st.System.Uptime, st.Software.SoftwareVersion, now
 		r.Updating = st.Software.UpdateStatus != "" && st.Software.UpdateStatus != "idle"
 		r.LED = st.System.LedAnimation
@@ -504,6 +608,9 @@ func (w *NetWatch) checkRouters(ctx context.Context, gw string, now time.Time) {
 		}
 		name := r.Name
 		w.mu.Unlock()
+		if learned {
+			w.saveMesh()
+		}
 		w.mu.Lock()
 		missing := w.meshDown[ip] != nil && w.meshDown[ip].misses > 0
 		w.mu.Unlock()
@@ -586,6 +693,10 @@ func (w *NetWatch) OnScan(s NetScan) {
 		return
 	}
 	w.mu.Lock()
+	if w.home != "" && s.Gateway != "" && s.Gateway != w.home {
+		w.mu.Unlock()
+		return // the server is on some other network: the house's devices aren't missing, just out of sight
+	}
 	w.scans++
 	first := w.scans == 1
 	names := map[string]string{}

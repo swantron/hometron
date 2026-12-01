@@ -57,6 +57,7 @@ func main() {
 	lan := newNetwork(*state)
 	home := &Home{Printer: newPrinter(*state, lan), Internet: newInternet(*state, events), Net: newNetWatch(*state, lan, events)}
 	lan.OnScan = home.Net.OnScan // set before the first scan
+	home.Internet.blame = home.Net.Blame
 	go lan.Run(ctx, 10*time.Minute)
 	go home.Printer.Run(ctx)
 	go home.Internet.Run(ctx)

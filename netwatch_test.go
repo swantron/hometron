@@ -249,3 +249,66 @@ func deref(f *float64) float64 {
 	}
 	return *f
 }
+
+// Nov 30: the garage point answered while Main Wifi didn't, so its mesh link broke,
+// not the internet. The outage gets that cause and stays out of internet uptime.
+func TestBlameGarageLink(t *testing.T) {
+	t0 := mustTime(t, "2026-11-30 19:29")
+	garage := func(loss int) []Hop { return []Hop{{Name: "Garage Wifi", Host: "192.168.86.25", Ms: 7, Loss: loss}} }
+	w := &NetWatch{samples: []NetSample{
+		{T: t0.Add(-time.Minute), Wifi: &Hop{Ms: 9}, Internet: &Hop{Ms: 27}, Points: garage(0)},
+		{T: t0, Wifi: &Hop{Loss: 80}, Router: &Hop{Loss: 100}, Internet: &Hop{Loss: 80}, Points: garage(0)},
+		{T: t0.Add(time.Minute), Wifi: &Hop{Loss: 100}, Internet: &Hop{Loss: 100}, Points: garage(0)},
+		{T: t0.Add(2 * time.Minute), Wifi: &Hop{Loss: 20}, Router: &Hop{Loss: 60}, Internet: &Hop{Loss: 80}, Points: garage(0)},
+		{T: t0.Add(5 * time.Minute), Wifi: &Hop{Ms: 6}, Internet: &Hop{Ms: 27}, Points: garage(60)},
+	}}
+	why, local := w.Blame(t0, t0.Add(3*time.Minute))
+	if !local || why != "Garage Wifi lost its link to Main Wifi (the server connects through it)" {
+		t.Fatalf("blame = %q local=%v", why, local)
+	}
+	if ok, words := Diagnose(w.samples[2]); ok || !strings.Contains(words, "Garage Wifi can't reach Main Wifi") {
+		t.Errorf("diagnose = %q", words)
+	}
+	o := Outage{Start: t0, End: t0.Add(3 * time.Minute), Cause: why, Local: local}
+	if got := outageWords(o); got != "The server was offline 3m: Garage Wifi lost its link to Main Wifi (the server connects through it). The internet itself was likely fine" {
+		t.Errorf("words = %q", got)
+	}
+	r := uptimeReport(InternetState{Up: true, Watching: t0.AddDate(0, 0, -1), Outages: []Outage{o}}, t0.Add(time.Hour))
+	if r.Outages30 != 0 || r.Up7 != 100 {
+		t.Errorf("a house Wi-Fi outage counted against the internet: %+v", r)
+	}
+	// The ISP going quiet is the internet, and counts.
+	w.samples = []NetSample{{T: t0, Wifi: &Hop{Ms: 5}, Router: &Hop{Ms: 6}, ISP: &Hop{Loss: 100}, Internet: &Hop{Loss: 100}}}
+	if why, local := w.Blame(t0, t0.Add(time.Minute)); local || why != "the ISP stopped answering" {
+		t.Errorf("isp blame = %q local=%v", why, local)
+	}
+}
+
+// The server wandering onto another Wi-Fi network: say so once each way, and don't
+// report the house's devices as dropped off while it can't see them.
+func TestServerLeavesHomeNetwork(t *testing.T) {
+	e := newTestEvents(t)
+	w := &NetWatch{events: e, routers: map[string]*RouterInfo{}, devices: map[string]*watched{}, home: "192.168.86.1"}
+	t0 := mustTime(t, "2026-11-30 20:08")
+	w.trackGateway("192.168.86.1", t0.Add(-time.Minute))
+	w.trackGateway("192.168.0.1", t0)
+	w.trackGateway("192.168.0.1", t0.Add(time.Minute))
+
+	old := t0.Add(-72 * time.Hour)
+	printer := NetHost{IP: "192.168.86.150", MAC: "aa:00:00:00:00:01", Vendor: "HP Inc.", FirstSeen: old, LastSeen: t0}
+	w.OnScan(NetScan{At: t0, Gateway: "192.168.86.1", Hosts: []NetHost{printer}})
+	w.OnScan(NetScan{At: t0.Add(30 * time.Minute), Gateway: "192.168.0.1", Gone: []NetHost{printer}})
+	w.trackGateway("192.168.86.1", t0.Add(90*time.Minute))
+
+	var got []string
+	for _, ev := range e.Recent() {
+		got = append(got, ev.Device)
+	}
+	want := []string{
+		"The server is back on the home Wi-Fi (away 1h 30m)",
+		"The server left the home Wi-Fi and joined another network (router 192.168.0.1): it can't see the house until it's back",
+	}
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Errorf("feed = %q", got)
+	}
+}

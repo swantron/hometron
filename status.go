@@ -287,6 +287,10 @@ type Internet struct {
 	mu     sync.Mutex
 	state  InternetState
 	downAt time.Time // first failed check of a possible outage
+
+	// blame says why the server was offline from start to end (NetWatch.Blame); local
+	// means the break was inside the house and the internet itself was likely fine.
+	blame func(start, end time.Time) (why string, local bool)
 }
 
 type InternetState struct {
@@ -321,6 +325,8 @@ type UptimeReport struct {
 type Outage struct {
 	Start time.Time `json:"start"`
 	End   time.Time `json:"end"`
+	Cause string    `json:"cause,omitempty"` // where it broke, from the hop pings
+	Local bool      `json:"local,omitempty"` // inside the house (Wi-Fi), not the internet: left out of uptime
 }
 
 func newInternet(stateDir string, events *Events) *Internet {
@@ -342,6 +348,7 @@ func newInternet(stateDir string, events *Events) *Internet {
 }
 
 func (in *Internet) Run(ctx context.Context) {
+	in.explainPast()
 	in.check(ctx, time.Now())
 	for {
 		select {
@@ -382,6 +389,11 @@ func (in *Internet) check(ctx context.Context, now time.Time) {
 		in.state.Up, in.state.Since = up, now
 	case up && !was:
 		o := Outage{Start: in.state.Since, End: now}
+		if in.blame != nil {
+			in.mu.Unlock() // Blame takes NetWatch's lock; don't hold ours across it
+			o.Cause, o.Local = in.blame(o.Start, o.End)
+			in.mu.Lock()
+		}
 		in.state.Outages = append([]Outage{o}, in.state.Outages...)
 		if len(in.state.Outages) > 500 {
 			in.state.Outages = in.state.Outages[:500]
@@ -404,7 +416,7 @@ func (in *Internet) check(ctx context.Context, now time.Time) {
 	in.mu.Unlock()
 
 	if outage != nil && in.events != nil {
-		in.events.Post(Event{Time: now, DeviceID: "internet", Device: "Internet was down " + shortDur(outage.End.Sub(outage.Start)), Kind: "internet"})
+		in.events.Post(Event{Time: now, DeviceID: "internet", Device: outageWords(*outage), Kind: "internet"})
 	}
 }
 
@@ -459,6 +471,9 @@ func uptimeReport(s InternetState, now time.Time) UptimeReport {
 			spans = append(spans, Outage{Start: s.Since, End: now}) // still down
 		}
 		for _, o := range spans {
+			if o.Local {
+				continue // a Wi-Fi problem in the house, not the internet
+			}
 			a, b := o.Start, o.End
 			if a.Before(from) {
 				a = from
@@ -488,4 +503,47 @@ func shortDur(d time.Duration) string {
 		return fmt.Sprintf("%dm", int(d.Minutes()))
 	}
 	return fmt.Sprintf("%dh %dm", int(d.Hours()), int(d.Minutes())%60)
+}
+
+// outageWords is the feed line for a finished outage.
+func outageWords(o Outage) string {
+	d := shortDur(o.End.Sub(o.Start))
+	switch {
+	case o.Local:
+		return "The server was offline " + d + ": " + o.Cause + ". The internet itself was likely fine"
+	case o.Cause != "":
+		return "Internet was down " + d + ": " + o.Cause
+	}
+	return "Internet was down " + d
+}
+
+// explainPast fills in causes for recent outages recorded before hometron knew how to
+// blame them (the hop samples only go back a day).
+func (in *Internet) explainPast() {
+	if in.blame == nil {
+		return
+	}
+	in.mu.Lock()
+	outs := append([]Outage(nil), in.state.Outages...)
+	in.mu.Unlock()
+	changed := false
+	for i, o := range outs {
+		if o.Cause == "" && time.Since(o.End) < 24*time.Hour {
+			outs[i].Cause, outs[i].Local = in.blame(o.Start, o.End)
+			changed = changed || outs[i].Cause != ""
+		}
+	}
+	if !changed {
+		return
+	}
+	in.mu.Lock()
+	for i := range in.state.Outages {
+		for _, o := range outs {
+			if in.state.Outages[i].Start.Equal(o.Start) && in.state.Outages[i].Cause == "" {
+				in.state.Outages[i].Cause, in.state.Outages[i].Local = o.Cause, o.Local
+			}
+		}
+	}
+	in.save()
+	in.mu.Unlock()
 }

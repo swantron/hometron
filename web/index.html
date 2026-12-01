@@ -809,9 +809,10 @@ function renderHealth({ net: n, internet: net }) {
     const r = net.report;
     cards.push(h('div', { class: 'card' }, h('h3', {}, 'Uptime'),
       kv('Last 7 days', pct(r.up7)), kv('Last 30 days', pct(r.up30)),
-      kv('Outages (30 days)', r.outages30 ? `${r.outages30} · ${r.downMin30} min total` : 'none'),
+      kv('Internet outages (30 days)', r.outages30 ? `${r.outages30} · ${r.downMin30} min total` : 'none'),
       kv('Watching since', new Date(r.since).toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' })),
-      ...(net.outages || []).slice(0, 6).map(o => kv(new Date(o.start).toLocaleString([], { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }), durMin(o.start, o.end), 'badc'))));
+      ...(net.outages || []).slice(0, 6).map(o => kv(new Date(o.start).toLocaleString([], { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }),
+        durMin(o.start, o.end) + (o.local ? ' · house Wi-Fi, not the internet' : '') + (o.cause ? ': ' + o.cause : ''), o.local ? 'warnc' : 'badc'))));
   }
   cards.push(h('div', { class: 'card' }, h('h3', {}, 'Speed tests'),
     ...(net?.speeds?.length ? net.speeds.map(sp => kv(`${Math.round(sp.down)}↓ ${sp.up ? Math.round(sp.up) + '↑' : ''} Mbps`, `${sp.by || ''} · ${ago(sp.at)}${sp.pingMs ? ' · ' + sp.pingMs + ' ms' : ''}`))
