@@ -216,23 +216,23 @@
   nav a.on { color:var(--text); background:#26303b; }
   nav a .ico { color:currentColor; }
   /* Right now: the house in one row. Stays under the title, so a glance still works after you scroll. */
-  .now { display:flex; gap:8px; padding:0 16px 12px; overflow-x:auto; scrollbar-width:none; }
-  .now::-webkit-scrollbar { display:none; }
-  .now .chip { flex:none; display:inline-flex; align-items:center; gap:8px; background:#171c22; color:var(--text); border:1px solid var(--line); border-radius:999px; padding:7px 12px 7px 10px; font-size:13px; line-height:1.2; }
-  .now .chip .cp { font-weight:600; }
-  .now .chip .cs { color:var(--dim); font-size:12px; font-weight:500; }
-  .now .chip .ico { color:var(--dim); }
-  .now .chip:hover { border-color:var(--accent); }
-  .now .chip.ok .cs, .now .chip.ok .ico { color:var(--ok); }
-  .now .chip.warn { background:#2a2218; border-color:#6b4e28; }
-  .now .chip.warn .cs, .now .chip.warn .ico { color:var(--warn); }
-  .now .chip.bad { background:#2a181b; border-color:#6b3030; }
-  .now .chip.bad .cs, .now .chip.bad .ico { color:var(--bad); }
-  .now .chip.heat .cs, .now .chip.heat .ico { color:var(--heat); }
-  .now .chip.cool .cs, .now .chip.cool .ico { color:var(--cool); }
-  .now .chip.accent { background:#172433; border-color:#2a4a6b; }
-  .now .chip.accent .cs, .now .chip.accent .ico { color:var(--accent); }
-  @media (min-width:760px) { .now { flex-wrap:wrap; overflow:visible; } }
+  .nowbar { display:flex; gap:8px; padding:0 16px 12px; overflow-x:auto; scrollbar-width:none; }
+  .nowbar::-webkit-scrollbar { display:none; }
+  .nowbar .chip { flex:none; display:inline-flex; align-items:center; gap:8px; background:#171c22; color:var(--text); border:1px solid var(--line); border-radius:999px; padding:7px 12px 7px 10px; font-size:13px; line-height:1.2; }
+  .nowbar .chip .cp { font-weight:600; }
+  .nowbar .chip .cs { color:var(--dim); font-size:12px; font-weight:500; }
+  .nowbar .chip .ico { color:var(--dim); }
+  .nowbar .chip:hover { border-color:var(--accent); }
+  .nowbar .chip.ok .cs, .nowbar .chip.ok .ico { color:var(--ok); }
+  .nowbar .chip.warn { background:#2a2218; border-color:#6b4e28; }
+  .nowbar .chip.warn .cs, .nowbar .chip.warn .ico { color:var(--warn); }
+  .nowbar .chip.bad { background:#2a181b; border-color:#6b3030; }
+  .nowbar .chip.bad .cs, .nowbar .chip.bad .ico { color:var(--bad); }
+  .nowbar .chip.heat .cs, .nowbar .chip.heat .ico { color:var(--heat); }
+  .nowbar .chip.cool .cs, .nowbar .chip.cool .ico { color:var(--cool); }
+  .nowbar .chip.accent { background:#172433; border-color:#2a4a6b; }
+  .nowbar .chip.accent .cs, .nowbar .chip.accent .ico { color:var(--accent); }
+  @media (min-width:760px) { .nowbar { flex-wrap:wrap; overflow:visible; } }
   @media (max-width:759px) {
     #status { position:absolute; width:1px; height:1px; overflow:hidden; clip:rect(0 0 0 0); }
     nav { position:fixed; z-index:6; left:0; right:0; bottom:0; margin:0; display:grid; grid-template-columns:repeat(3, 1fr); gap:0;
@@ -285,7 +285,7 @@
 <body>
 <header>
   <div class="topbar"><h1>hometron</h1><nav><a href="#" data-view="home">Home</a><a href="#network" data-view="network">Network</a><a href="#fleet" data-view="fleet">Fleet</a></nav><span class="status"><button id="bell" class="icon" title="Doorbell and person alerts on this device" aria-label="Alerts on this device"></button><span id="status">loading…</span><span class="dot" id="dot" title="live updates"></span></span></div>
-  <div id="now" class="now" role="group" aria-label="Right now" hidden></div>
+  <div id="now" class="nowbar" role="group" aria-label="Right now" hidden></div>
 </header>
 <main>
   <div class="col">
@@ -756,6 +756,16 @@ function renderNow() {
   const net = homeData?.internet, health = homeData?.net;
   if (net && !net.up) alerts.push(nowChip('globe', 'bad', 'Internet', 'down since ' + clock(net.since), () => { location.hash = '#network'; }));
   else if (health && !health.ok) alerts.push(nowChip('wifi', 'warn', 'Network', health.words, () => { location.hash = '#network'; }));
+  else {
+    // A point can limp (slow, lossy) without the network status calling it down; the
+    // mesh alert is the signal. Show it until its "healthy again" follow-up arrives.
+    const m = events.find(e => e.kind === 'mesh');
+    if (m && !/healthy again/.test(m.device) && Date.now() - new Date(m.time) < 6 * 3600e3) {
+      const unit = (m.device.match(/^(.+?)(?:'s link| can't reach| dropped off)/) || [])[1] || 'Wi-Fi point';
+      const what = /can't reach/.test(m.device) ? "can't reach Main Wifi" : /dropped off/.test(m.device) ? 'dropped off' : 'struggling';
+      alerts.push(nowChip('wifi', 'warn', unit, what, () => { location.hash = '#network'; }));
+    }
+  }
 
   for (const g of devices.filter(d => d.kind === 'garage')) {
     if (g.noSensor) continue;
@@ -1346,9 +1356,9 @@ document.addEventListener('visibilitychange', () => {
 // ---------- activity ----------
 let events = []; // newest first
 let filter = localStorage.getItem('feedFilter') || 'key';
-const KEY = new Set(['chime', 'person', 'clip', 'opened', 'closed', 'done', 'reminder', 'internet', 'network', 'fridge', 'fleet']);
-const ICON = { chime: 'bell', person: 'person', motion: 'motion', sound: 'sound', clip: 'clip', opened: 'up', closed: 'down', done: 'washer', reminder: 'bell', internet: 'globe', network: 'wifi', fridge: 'fridge', fleet: 'cloud', signin: 'key' };
-const label = ev => ({ chime: 'Doorbell', person: 'Person', motion: 'Motion', sound: 'Sound', clip: 'Clip', opened: 'Opened', closed: 'Closed', done: 'Laundry done', reminder: 'Reminder', internet: 'Internet', network: 'Network', fridge: 'Fridge', fleet: 'Fleet', signin: 'Signed in' })[ev.kind] || ev.kind;
+const KEY = new Set(['chime', 'person', 'clip', 'opened', 'closed', 'done', 'reminder', 'internet', 'network', 'mesh', 'fridge', 'fleet']);
+const ICON = { chime: 'bell', person: 'person', motion: 'motion', sound: 'sound', clip: 'clip', opened: 'up', closed: 'down', done: 'washer', reminder: 'bell', internet: 'globe', network: 'wifi', mesh: 'wifi', fridge: 'fridge', fleet: 'cloud', signin: 'key' };
+const label = ev => ({ chime: 'Doorbell', person: 'Person', motion: 'Motion', sound: 'Sound', clip: 'Clip', opened: 'Opened', closed: 'Closed', done: 'Laundry done', reminder: 'Reminder', internet: 'Internet', network: 'Network', mesh: 'Wi-Fi mesh', fridge: 'Fridge', fleet: 'Fleet', signin: 'Signed in' })[ev.kind] || ev.kind;
 
 // A new phone or gadget on the Wi-Fi is worth a line under All, not the Important view.
 const important = e => KEY.has(e.kind) && !(e.kind === 'network' && /^New device joined/.test(e.device));
