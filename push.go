@@ -55,7 +55,7 @@ type PushSub struct {
 // pushSubject is the VAPID "sub" claim: how a push service can reach the sender.
 const pushSubject = "https://github.com/swantron/hometron"
 
-var defaultAlertKinds = []string{"chime", "person", "done", "reminder", "internet", "fridge", "fleet"}
+var defaultAlertKinds = []string{"chime", "person", "done", "reminder", "internet", "fridge", "fleet", "mesh"}
 
 func loadPush(stateDir string) (*Push, error) {
 	p := &Push{dir: stateDir, http: &http.Client{Timeout: 15 * time.Second}, subs: map[string]PushSub{}, last: map[string]time.Time{}}
@@ -175,6 +175,12 @@ type PushMessage struct {
 	Time  int64  `json:"ts"`
 }
 
+// A failed send is retried every pushRetryEvery, up to pushRetries more times (10 minutes).
+var (
+	pushRetries    = 20
+	pushRetryEvery = 30 * time.Second
+)
+
 // personCooldown: a person walking around the yard is one alert, not six.
 const personCooldown = 3 * time.Minute
 
@@ -200,6 +206,8 @@ func (p *Push) Notify(ev Event) {
 		msg = PushMessage{Title: "☁️ Fleet", Body: ev.Device}
 	case "network":
 		msg = PushMessage{Title: "📡 Network", Body: ev.Device}
+	case "mesh":
+		msg = PushMessage{Title: "📡 Wi-Fi mesh", Body: ev.Device}
 	default:
 		msg = PushMessage{Title: ev.Kind, Body: ev.Device}
 	}
@@ -227,10 +235,19 @@ func (p *Push) Notify(ev Event) {
 
 	for _, s := range targets {
 		go func(s PushSub) {
-			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-			defer cancel()
-			if err := p.Send(ctx, s, msg); err != nil {
-				log.Printf("push %s: %v", s.Label, err)
+			// Keep trying for a while: a Wi-Fi alert may be raised while the server itself
+			// has no way out, and it's still worth seeing once it does.
+			for try := 0; ; try++ {
+				ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+				err := p.Send(ctx, s, msg)
+				cancel()
+				if err == nil || errors.Is(err, errGone) || try >= pushRetries {
+					if err != nil {
+						log.Printf("push %s: %v", s.Label, err)
+					}
+					return
+				}
+				time.Sleep(pushRetryEvery)
 			}
 		}(s)
 	}

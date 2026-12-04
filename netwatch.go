@@ -58,6 +58,8 @@ type NetWatch struct {
 	savedUnits map[string]string // units as last written to mesh.json
 	meshDown   map[string]*meshState
 
+	meshSick map[string]*sickState // ip -> is its link to the main unit struggling
+
 	home   string    // the main Google Wifi unit's address: the server's gateway when it's on the home network
 	away   bool      // the server is on some other network (its gateway isn't home)
 	awayAt time.Time // when it left
@@ -274,6 +276,101 @@ func (w *NetWatch) tick(ctx context.Context, now time.Time) {
 	}
 	w.add(s)
 	w.trackPoints(ctx, s, now)
+	w.trackSick(s, now)
+}
+
+// sickState follows one Wi-Fi point whose link to the main unit may be struggling. A
+// struggling link is worse than a dead one: the point keeps broadcasting, so phones and
+// laptops near it stay connected to it and get no internet.
+type sickState struct {
+	recent []bool // the last few minutes, newest last: was the link bad?
+	sick   bool
+	since  time.Time
+	good   int // healthy minutes in a row since it got sick
+}
+
+const (
+	sickWindow = 4 // minutes looked at
+	sickNeed   = 3 // bad minutes among them to call the link struggling
+	wellNeed   = 5 // healthy minutes in a row to call it fine again
+)
+
+// pointBad says whether this minute shows the point's link to the main unit struggling.
+// With the server on the main unit, its pings to the point cross that link, so losses or
+// slow answers are the link's. With the server connected through the point, the point
+// answers but the main unit beyond it doesn't.
+func pointBad(s NetSample, p Hop) bool {
+	if lossy(s.Wifi, 40) {
+		return p.Loss < 40 // else the server's own Wi-Fi is down, not the point's link
+	}
+	// Slowness counts only beyond the server's own first hop: when the server's Wi-Fi is
+	// slow every ping is slow, the point's included, and that isn't the point's link.
+	base := 0.0
+	if s.Wifi != nil && s.Wifi.ok() {
+		base = s.Wifi.Ms
+	}
+	return p.Loss >= 20 || p.Ms-base > 150
+}
+
+func sickWords(s NetSample, p Hop) string {
+	fix := "Switch to a hotspot if you need to stay online, or unplug " + p.Name + " for 10 seconds."
+	switch {
+	case lossy(s.Wifi, 40):
+		return p.Name + " can't reach Main Wifi: anything connected through it (including the server) has no internet. " + fix
+	case !p.ok():
+		return p.Name + " dropped off the mesh. Devices near it should move to another unit; if yours doesn't, switch to a hotspot."
+	}
+	return fmt.Sprintf("%s's link to Main Wifi is struggling (%d%% loss, %.0f ms). Devices connected to it may lose internet without switching. %s", p.Name, p.Loss, p.Ms, fix)
+}
+
+// trackSick raises a "mesh" alert (pushed to phones) when a point's link has been bad
+// for 3 of the last 4 minutes, and another when it's been healthy for 5 in a row.
+func (w *NetWatch) trackSick(s NetSample, now time.Time) {
+	if s.OffHome {
+		return
+	}
+	var posts []Event
+	w.mu.Lock()
+	if w.meshSick == nil {
+		w.meshSick = map[string]*sickState{}
+	}
+	for _, p := range s.Points {
+		st := w.meshSick[p.Host]
+		if st == nil {
+			st = &sickState{}
+			w.meshSick[p.Host] = st
+		}
+		bad := pointBad(s, p)
+		st.recent = append(st.recent, bad)
+		if len(st.recent) > sickWindow {
+			st.recent = st.recent[len(st.recent)-sickWindow:]
+		}
+		n := 0
+		for _, b := range st.recent {
+			if b {
+				n++
+			}
+		}
+		switch {
+		case !st.sick && n >= sickNeed:
+			st.sick, st.since, st.good = true, now, 0
+			posts = append(posts, Event{Time: now, DeviceID: "mesh:" + p.Host, Kind: "mesh", Device: sickWords(s, p)})
+		case st.sick && bad:
+			st.good = 0
+		case st.sick:
+			if st.good++; st.good >= wellNeed {
+				st.sick, st.recent = false, nil
+				posts = append(posts, Event{Time: now, DeviceID: "mesh:" + p.Host, Kind: "mesh",
+					Device: p.Name + " is healthy again (struggled " + shortDur(now.Sub(st.since)) + ")"})
+			}
+		}
+	}
+	w.mu.Unlock()
+	for _, e := range posts {
+		if w.events != nil {
+			w.events.Post(e)
+		}
+	}
 }
 
 // trackPoints turns per-minute pings of each Wi-Fi point into drops: two missed minutes

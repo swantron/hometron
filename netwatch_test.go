@@ -312,3 +312,61 @@ func TestServerLeavesHomeNetwork(t *testing.T) {
 		t.Errorf("feed = %q", got)
 	}
 }
+
+// Nov 30 replayed: the server behind the garage point (point fine, Main Wifi gone), then
+// on Main Wifi watching the garage link limp along. One alert when it starts struggling,
+// none while it stays bad, one when it's been healthy for five minutes.
+func TestMeshSickAlerts(t *testing.T) {
+	e := newTestEvents(t)
+	w := &NetWatch{events: e}
+	t0 := mustTime(t, "2026-11-30 19:27")
+	g := func(ms float64, loss int) []Hop { return []Hop{{Name: "Garage Wifi", Host: "192.168.86.25", Ms: ms, Loss: loss}} }
+	ok := &Hop{Ms: 9}
+	steps := []NetSample{
+		{Wifi: ok, Points: g(6, 0)},
+		{Wifi: ok, Points: g(8, 0)},
+		{Wifi: &Hop{Loss: 80}, Points: g(8, 0)}, // 19:29: behind the point, Main unreachable
+		{Wifi: &Hop{Loss: 80}, Points: g(6, 0)},
+		{Wifi: &Hop{Loss: 80}, Points: g(7, 0)}, // third bad minute: alert
+		{Wifi: ok, Points: g(90, 60)},           // moved to Main; the garage link limps
+		{Wifi: ok, Points: g(550, 40)},
+		{Wifi: ok, Points: g(0, 100)},
+		{Wifi: ok, Points: g(8, 0)},
+		{Wifi: ok, Points: g(7, 0)},
+		{Wifi: ok, Points: g(6, 0)},
+		{Wifi: ok, Points: g(9, 0)},
+		{Wifi: ok, Points: g(6, 0)}, // fifth good minute: healthy again
+		{Wifi: ok, Points: g(6, 0)},
+	}
+	for i, s := range steps {
+		s.T = t0.Add(time.Duration(i) * time.Minute)
+		w.trackSick(s, s.T)
+	}
+	var got []string
+	for _, ev := range e.Recent() {
+		if ev.Kind != "mesh" {
+			t.Errorf("kind %q", ev.Kind)
+		}
+		got = append(got, ev.Device)
+	}
+	if len(got) != 2 || !strings.HasPrefix(got[1], "Garage Wifi can't reach Main Wifi") || got[0] != "Garage Wifi is healthy again (struggled 8m)" {
+		t.Errorf("feed = %q", got)
+	}
+	// A quiet blip (one slow minute) is not an alert; the server's own Wi-Fi failing isn't the point's fault.
+	e2 := newTestEvents(t)
+	w2 := &NetWatch{events: e2}
+	for i, s := range []NetSample{{Wifi: ok, Points: g(300, 0)}, {Wifi: ok, Points: g(6, 0)}, {Wifi: &Hop{Loss: 100}, Points: g(0, 100)},
+		{Wifi: &Hop{Loss: 100}, Points: g(0, 100)}, {Wifi: &Hop{Loss: 100}, Points: g(0, 100)}} {
+		s.T = t0.Add(time.Duration(i) * time.Minute)
+		w2.trackSick(s, s.T)
+	}
+	// Dec 2, 13:55 and 14:53: every hop slow together (the server's own Wi-Fi), not the garage link.
+	slow := func(ms float64) NetSample { return NetSample{Wifi: &Hop{Ms: ms}, Internet: &Hop{Ms: ms + 30}, Points: g(ms+10, 0)} }
+	for i, s := range []NetSample{slow(124), slow(305), slow(391), slow(372), slow(300)} {
+		s.T = t0.Add(time.Duration(10+i) * time.Minute)
+		w2.trackSick(s, s.T)
+	}
+	if r := e2.Recent(); len(r) != 0 {
+		t.Errorf("false alert: %+v", r)
+	}
+}
