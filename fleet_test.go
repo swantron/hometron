@@ -146,3 +146,38 @@ func TestWorkspaceSuggestions(t *testing.T) {
 		t.Errorf("flagged a healthy, suspended or skipped account:\n%s", all)
 	}
 }
+
+// Dec 2: the server's own Wi-Fi failed and every site "went down" in the same minutes.
+// Those minutes aren't the sites' fault and stay out of their uptime.
+func TestSiteUptimeIgnoresOurOutage(t *testing.T) {
+	now := time.Now()
+	f := &Fleet{sites: map[string]*siteState{}}
+	names := []string{"a.com", "b.com", "c.com", "d.com"}
+	for _, n := range names {
+		f.sites[n] = &siteState{Name: n, Up: true}
+	}
+	all := func(ms int) map[string]int {
+		r := map[string]int{}
+		for _, n := range names {
+			r[n] = ms
+		}
+		return r
+	}
+	f.history = []fleetSample{
+		{T: now.Add(-3 * time.Hour), R: all(200)},
+		{T: now.Add(-2 * time.Hour), R: all(-1)}, // ours: everything at once
+		{T: now.Add(-time.Hour), R: map[string]int{"a.com": -1, "b.com": 200, "c.com": 200, "d.com": 200}}, // a.com really down
+	}
+	for _, sv := range f.View().Sites {
+		want := 100.0
+		if sv.Name == "a.com" {
+			want = 50
+		}
+		if sv.Up24 == nil || *sv.Up24 != want {
+			t.Errorf("%s up24 = %v, want %v", sv.Name, sv.Up24, want)
+		}
+	}
+	if !ourConnection(12, 12) || !ourConnection(12, 10) || ourConnection(12, 3) || ourConnection(2, 2) {
+		t.Error("ourConnection thresholds")
+	}
+}

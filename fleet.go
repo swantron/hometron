@@ -1435,6 +1435,21 @@ type fleetSample struct {
 	R map[string]int `json:"r"` // name -> ms, or -1 for down
 }
 
+// ourConnection: when most sites fail in the same minute, the problem is this server's own
+// connection (its Wi-Fi point lost its link, say), not a dozen sites on different hosts
+// going down together. Those minutes say nothing about the sites.
+func ourConnection(total, down int) bool { return total >= 3 && down*10 >= total*8 }
+
+func (s fleetSample) ours() bool {
+	down := 0
+	for _, ms := range s.R {
+		if ms < 0 {
+			down++
+		}
+	}
+	return ourConnection(len(s.R), down)
+}
+
 // targets: every domain with an address, plus the extra checks.
 func (f *Fleet) targets() map[string]string {
 	out := map[string]string{}
@@ -1521,11 +1536,25 @@ func (f *Fleet) checkAll(ctx context.Context, now time.Time) {
 		}()
 	}
 	sample := fleetSample{T: now.Truncate(time.Second), R: map[string]int{}}
+	var rs []result
 	for range targets {
 		r := <-results
 		if ctx.Err() != nil {
 			return // shutting down
 		}
+		rs = append(rs, r)
+	}
+	down := 0
+	for _, r := range rs {
+		if r.err != "" || r.status >= 500 {
+			down++
+		}
+	}
+	if ourConnection(len(rs), down) {
+		log.Printf("fleet: %d of %d sites failed at once: this server's connection, not the sites; not counted", down, len(rs))
+		return
+	}
+	for _, r := range rs {
 		up := r.err == "" && r.status < 500
 		f.mu.Lock()
 		s := f.sites[r.name]
@@ -1678,6 +1707,9 @@ func (f *Fleet) View() FleetView {
 		var lat []int
 		slotN, slotUp := make([]int, 48), make([]int, 48)
 		for _, h := range f.history {
+			if h.ours() {
+				continue // recorded before checkAll learned to skip these
+			}
 			ms, ok := h.R[s.Name]
 			if !ok {
 				continue
