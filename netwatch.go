@@ -696,10 +696,11 @@ func (w *NetWatch) checkRouters(ctx context.Context, gw string, now time.Time) {
 		switch {
 		case names[ip] != "":
 			r.Name = titleCase(names[ip])
+		case r.Name != "" && r.Name != "Main Wifi" && !strings.HasPrefix(r.Name, "Wifi point "):
+			// keep the name from the last sweep or mesh.json; Nest Wifi routers (the main
+			// unit, or one used as a point) don't answer Cast, so mesh.json is where they get one
 		case r.Root:
 			r.Name = "Main Wifi"
-		case r.Name != "" && !strings.HasPrefix(r.Name, "Wifi point "):
-			// keep the name from the last sweep (or mesh.json) until the next one
 		default:
 			r.Name = "Wifi point " + ip
 		}

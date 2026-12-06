@@ -165,7 +165,7 @@ func TestSiteUptimeIgnoresOurOutage(t *testing.T) {
 	}
 	f.history = []fleetSample{
 		{T: now.Add(-3 * time.Hour), R: all(200)},
-		{T: now.Add(-2 * time.Hour), R: all(-1)}, // ours: everything at once
+		{T: now.Add(-2 * time.Hour), R: all(-1)},                                                           // ours: everything at once
 		{T: now.Add(-time.Hour), R: map[string]int{"a.com": -1, "b.com": 200, "c.com": 200, "d.com": 200}}, // a.com really down
 	}
 	for _, sv := range f.View().Sites {
