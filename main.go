@@ -120,6 +120,7 @@ func main() {
 		log.Fatalf("fleet: %v", err)
 	}
 	if home.Fleet != nil {
+		home.Fleet.shaky = home.Net.Shaky
 		go home.Fleet.Run(ctx)
 	}
 	if home.Calendar, err = loadCalendar(*state, events); err != nil {

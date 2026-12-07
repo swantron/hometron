@@ -92,6 +92,7 @@ type NetSample struct {
 	DNSms    int       `json:"dns"`               // -1 when lookups fail
 	Points   []Hop     `json:"points,omitempty"`  // each mesh Wi-Fi point (pinging one crosses the mesh link)
 	OffHome  bool      `json:"offHome,omitempty"` // the server was on another network, so these hops aren't the house's
+	Main     string    `json:"main,omitempty"`    // the main Wi-Fi unit's name, for the words
 }
 
 // MeshDrop is one stretch of a Wi-Fi point being unreachable.
@@ -216,11 +217,14 @@ func (w *NetWatch) tick(ctx context.Context, now time.Time) {
 
 	w.trackGateway(gw, now)
 	w.mu.Lock()
-	upstream, isp, away := "", w.ispHop, w.away
+	upstream, isp, away, mainName := "", w.ispHop, w.away, ""
 	var points []RouterInfo
 	for _, r := range w.routers {
 		if r.Root && r.upstream != "" {
 			upstream = r.upstream
+		}
+		if r.Root {
+			mainName = r.Name
 		}
 		if !r.Root {
 			points = append(points, *r)
@@ -229,7 +233,7 @@ func (w *NetWatch) tick(ctx context.Context, now time.Time) {
 	w.mu.Unlock()
 	sort.Slice(points, func(i, j int) bool { return points[i].Name < points[j].Name })
 
-	s := NetSample{T: now.Truncate(time.Second), OffHome: away}
+	s := NetSample{T: now.Truncate(time.Second), OffHome: away, Main: mainName}
 	var wg sync.WaitGroup
 	do := func(dst **Hop, host string) {
 		if host == "" {
@@ -301,7 +305,9 @@ const (
 // answers but the main unit beyond it doesn't.
 func pointBad(s NetSample, p Hop) bool {
 	if lossy(s.Wifi, 40) {
-		return p.Loss < 40 // else the server's own Wi-Fi is down, not the point's link
+		// Only the point the server connects through is to blame (the others answer by way
+		// of it); none answering means the server's own Wi-Fi is down, not a point's link.
+		return p.Name == upPoint(s, 40)
 	}
 	// Slowness counts only beyond the server's own first hop: when the server's Wi-Fi is
 	// slow every ping is slow, the point's included, and that isn't the point's link.
@@ -316,11 +322,11 @@ func sickWords(s NetSample, p Hop) string {
 	fix := "Switch to a hotspot if you need to stay online, or unplug " + p.Name + " for 10 seconds."
 	switch {
 	case lossy(s.Wifi, 40):
-		return p.Name + " can't reach Main Wifi: anything connected through it (including the server) has no internet. " + fix
+		return p.Name + " can't reach " + mainName(s) + ": anything connected through it (including the server) has no internet. " + fix
 	case !p.ok():
 		return p.Name + " dropped off the mesh. Devices near it should move to another unit; if yours doesn't, switch to a hotspot."
 	}
-	return fmt.Sprintf("%s's link to Main Wifi is struggling (%d%% loss, %.0f ms). Devices connected to it may lose internet without switching. %s", p.Name, p.Loss, p.Ms, fix)
+	return fmt.Sprintf("%s's link to %s is struggling (%d%% loss, %.0f ms). Devices connected to it may lose internet without switching. %s", p.Name, mainName(s), p.Loss, p.Ms, fix)
 }
 
 // trackSick raises a "mesh" alert (pushed to phones) when a point's link has been bad
@@ -334,7 +340,12 @@ func (w *NetWatch) trackSick(s NetSample, now time.Time) {
 	if w.meshSick == nil {
 		w.meshSick = map[string]*sickState{}
 	}
+	cut := lossy(s.Wifi, 40) // the server's path to the main unit is broken
+	up := upPoint(s, 40)
 	for _, p := range s.Points {
+		if cut && up != "" && p.Name != up {
+			continue // reached by way of the server's own point: this minute says nothing about its link
+		}
 		st := w.meshSick[p.Host]
 		if st == nil {
 			st = &sickState{}
@@ -496,7 +507,7 @@ func Diagnose(s NetSample) (ok bool, words string) {
 	case s.OffHome:
 		return false, "The server is on a different Wi-Fi network, not the home Google Wifi, so it can't see the house"
 	case lossy(s.Wifi, 60) && upPoint(s, 60) != "":
-		return false, upPoint(s, 60) + " can't reach Main Wifi: anything connected through it is offline, including the server"
+		return false, upPoint(s, 60) + " can't reach " + mainName(s) + ": anything connected through it is offline, including the server"
 	case s.Wifi != nil && !s.Wifi.ok():
 		return false, "Can't reach the Google Wifi from the server (could be the server's own Wi-Fi)"
 	case s.Router != nil && !s.Router.ok() && (s.Internet == nil || !s.Internet.ok()):
@@ -546,16 +557,43 @@ func downPoint(s NetSample) string {
 // lossy: the hop was probed and lost at least pct percent.
 func lossy(h *Hop, pct int) bool { return h != nil && h.Loss >= pct }
 
-// upPoint is a Wi-Fi point that answers well while the main unit doesn't. The server
-// can only reach a point without the main unit when it's connected through that point,
-// so the point's own link to the main unit is what failed.
+// upPoint is the Wi-Fi point the server connects through, found when the main unit stops
+// answering but points still do: the server can only reach a point without the main unit
+// by way of its own, so that point's link to the main unit is what failed. Other points
+// may answer too (meshed through the server's point), but the server's own answers fastest.
 func upPoint(s NetSample, pct int) string {
-	for _, p := range s.Points {
-		if p.Loss < pct {
-			return p.Name
+	best := -1
+	for i, p := range s.Points {
+		if p.Loss < pct && (best < 0 || p.Ms < s.Points[best].Ms) {
+			best = i
 		}
 	}
-	return ""
+	if best < 0 {
+		return ""
+	}
+	return s.Points[best].Name
+}
+
+// mainName is the main Wi-Fi unit's name as of the sample.
+func mainName(s NetSample) string {
+	if s.Main != "" {
+		return s.Main
+	}
+	return "Main Wifi"
+}
+
+// Shaky says whether this server's own connection lost pings in any minute since t, so
+// checks of things out on the internet made then (the sites) say nothing about them.
+func (w *NetWatch) Shaky(t time.Time) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for i := len(w.samples) - 1; i >= 0 && !w.samples[i].T.Before(t); i-- {
+		s := w.samples[i]
+		if !s.OffHome && (lossy(s.Wifi, 20) || lossy(s.Internet, 20)) {
+			return true
+		}
+	}
+	return false
 }
 
 // cause names where one minute's sample broke: the first step that lost most of its
@@ -567,7 +605,7 @@ func cause(s NetSample) (why string, local bool) {
 	case s.OffHome:
 		return "the server was on a different Wi-Fi network", true
 	case lossy(s.Wifi, bad) && upPoint(s, bad) != "":
-		return upPoint(s, bad) + " lost its link to Main Wifi (the server connects through it)", true
+		return upPoint(s, bad) + " lost its link to " + mainName(s) + " (the server connects through it)", true
 	case lossy(s.Wifi, bad):
 		return "the server lost its Wi-Fi connection", true
 	case lossy(s.Router, bad):

@@ -1,6 +1,10 @@
 package main
 
 import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -179,5 +183,28 @@ func TestSiteUptimeIgnoresOurOutage(t *testing.T) {
 	}
 	if !ourConnection(12, 12) || !ourConnection(12, 10) || ourConnection(12, 3) || ourConnection(2, 2) {
 		t.Error("ourConnection thresholds")
+	}
+}
+
+// Dec 5-6: the server's link limped at ~50% loss for hours, failing some site checks each
+// minute but never enough to look like our connection. Minutes the ping watcher saw losses
+// aren't counted against the sites; clean minutes still are.
+func TestSiteChecksSkipShakyMinutes(t *testing.T) {
+	good := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer good.Close()
+	bad := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(502) }))
+	defer bad.Close()
+	shaky := true
+	f := &Fleet{sites: map[string]*siteState{}, logPath: filepath.Join(t.TempDir(), "checks.jsonl"),
+		cfg:   fleetConfig{Checks: []string{good.URL + "/a", good.URL + "/b", bad.URL + "/c"}},
+		shaky: func(time.Time) bool { return shaky }}
+	f.checkAll(context.Background(), time.Now())
+	if len(f.history) != 0 || len(f.sites) != 0 {
+		t.Fatalf("counted a shaky minute: %+v", f.history)
+	}
+	shaky = false
+	f.checkAll(context.Background(), time.Now())
+	if len(f.history) != 1 || f.sites[strings.TrimPrefix(bad.URL, "http://")+"/c"].Up {
+		t.Errorf("clean minute not counted: %+v %+v", f.history, f.sites)
 	}
 }

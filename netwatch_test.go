@@ -374,3 +374,52 @@ func TestMeshSickAlerts(t *testing.T) {
 		t.Errorf("false alert: %+v", r)
 	}
 }
+
+// Dec 5-6 overnight: the server on Office Wifi, whose wireless link to Attic Wifi (the main
+// unit) limped for hours. The other points still answered, meshed through Office, so only
+// Office is to blame: one alert naming it and the main unit, not one per point.
+func TestMeshSickBlamesServersPoint(t *testing.T) {
+	e := newTestEvents(t)
+	w := &NetWatch{events: e}
+	t0 := mustTime(t, "2026-12-05 22:44")
+	pts := func(office int) []Hop {
+		return []Hop{
+			{Name: "Dining Room Wifi", Host: "192.168.86.138", Ms: 10, Loss: 0},
+			{Name: "Garage Wifi", Host: "192.168.86.25", Ms: 13, Loss: 0},
+			{Name: "Office Wifi", Host: "192.168.86.105", Ms: 5, Loss: office},
+		}
+	}
+	ok := &Hop{Ms: 11}
+	var steps []NetSample
+	for range 4 {
+		steps = append(steps, NetSample{Main: "Attic Wifi", Wifi: &Hop{Ms: 40, Loss: 60}, Points: pts(0)})
+	}
+	for range 6 {
+		steps = append(steps, NetSample{Main: "Attic Wifi", Wifi: ok, Points: pts(0)})
+	}
+	for i, s := range steps {
+		s.T = t0.Add(time.Duration(i) * time.Minute)
+		w.trackSick(s, s.T)
+	}
+	var got []string
+	for _, ev := range e.Recent() {
+		got = append(got, ev.Device)
+	}
+	if len(got) != 2 || !strings.HasPrefix(got[1], "Office Wifi can't reach Attic Wifi") || !strings.HasPrefix(got[0], "Office Wifi is healthy again") {
+		t.Errorf("feed = %q", got)
+	}
+	if ok, words := Diagnose(steps[0]); ok || !strings.HasPrefix(words, "Office Wifi can't reach Attic Wifi") {
+		t.Errorf("diagnose = %q", words)
+	}
+}
+
+func TestShaky(t *testing.T) {
+	t0 := mustTime(t, "2026-12-06 09:35")
+	w := &NetWatch{samples: []NetSample{
+		{T: t0, Wifi: &Hop{Loss: 40}, Internet: &Hop{Loss: 40}},
+		{T: t0.Add(5 * time.Minute), Wifi: &Hop{}, Internet: &Hop{}},
+	}}
+	if !w.Shaky(t0.Add(-time.Minute)) || w.Shaky(t0.Add(time.Minute)) {
+		t.Error("Shaky")
+	}
+}

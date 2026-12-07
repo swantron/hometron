@@ -59,6 +59,7 @@ type Fleet struct {
 	gcp      *Google // nil without fleet-token.json
 	vercel   vercelConfig
 	internet *Internet
+	shaky    func(since time.Time) bool // this server's own connection lost pings since then
 	events   *Events
 	http     *http.Client
 	logPath  string
@@ -1552,6 +1553,12 @@ func (f *Fleet) checkAll(ctx context.Context, now time.Time) {
 	}
 	if ourConnection(len(rs), down) {
 		log.Printf("fleet: %d of %d sites failed at once: this server's connection, not the sites; not counted", down, len(rs))
+		return
+	}
+	// A limping connection fails only some checks, too few to look like ours: the minute
+	// the ping watcher saw losses, failures say nothing about the sites either.
+	if down > 0 && f.shaky != nil && f.shaky(now.Add(-90*time.Second)) {
+		log.Printf("fleet: %d of %d sites failed while this server's connection was losing pings; not counted", down, len(rs))
 		return
 	}
 	for _, r := range rs {
