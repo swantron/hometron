@@ -351,7 +351,7 @@ func TestMeshSickAlerts(t *testing.T) {
 		}
 		got = append(got, ev.Device)
 	}
-	if len(got) != 2 || !strings.HasPrefix(got[1], "Garage Wifi can't reach Main Wifi") || got[0] != "Garage Wifi is healthy again (struggled 8m)" {
+	if len(got) != 2 || !strings.HasPrefix(got[1], "Garage Wifi's link to Main Wifi is dropping most of its traffic (80% lost)") || got[0] != "Garage Wifi is healthy again (struggled 6m)" {
 		t.Errorf("feed = %q", got)
 	}
 	// A quiet blip (one slow minute) is not an alert; the server's own Wi-Fi failing isn't the point's fault.
@@ -405,11 +405,91 @@ func TestMeshSickBlamesServersPoint(t *testing.T) {
 	for _, ev := range e.Recent() {
 		got = append(got, ev.Device)
 	}
-	if len(got) != 2 || !strings.HasPrefix(got[1], "Office Wifi can't reach Attic Wifi") || !strings.HasPrefix(got[0], "Office Wifi is healthy again") {
+	if len(got) != 2 || !strings.HasPrefix(got[1], "Office Wifi's link to Attic Wifi is dropping about half its traffic (60% lost)") || !strings.HasPrefix(got[0], "Office Wifi is healthy again") {
 		t.Errorf("feed = %q", got)
 	}
-	if ok, words := Diagnose(steps[0]); ok || !strings.HasPrefix(words, "Office Wifi can't reach Attic Wifi") {
+	if ok, words := Diagnose(steps[0]); ok || !strings.HasPrefix(words, "Office Wifi's link to Attic Wifi is dropping about half") {
 		t.Errorf("diagnose = %q", words)
+	}
+	// Nothing at all getting through is still "can't reach".
+	cut := NetSample{Main: "Attic Wifi", Wifi: &Hop{Loss: 100}, Points: pts(0)}
+	if ok, words := Diagnose(cut); ok || !strings.HasPrefix(words, "Office Wifi can't reach Attic Wifi") {
+		t.Errorf("diagnose = %q", words)
+	}
+	if w := sickWords(cut, cut.Points[2], 100, 0); !strings.HasPrefix(w, "Office Wifi can't reach Attic Wifi: anything connected through it (including the server) has no internet") {
+		t.Errorf("sickWords = %q", w)
+	}
+}
+
+// Dec 9, 06:52-07:33: Office answered the server in 10-20 ms all along, but Attic Wifi
+// beyond it lost 20-60% and took up to 1.7 s. Minutes with partial loss or a slow main
+// unit count against Office's link, the stretch is logged, and the view shows the link.
+func TestMeshSickSlowLinkThroughServersPoint(t *testing.T) {
+	e := newTestEvents(t)
+	w := &NetWatch{events: e}
+	t0 := mustTime(t, "2026-12-09 07:28")
+	pts := func(office float64) []Hop {
+		return []Hop{
+			{Name: "Dining Room Wifi", Host: "192.168.86.138", Ms: 40},
+			{Name: "Garage Wifi", Host: "192.168.86.25", Ms: 40},
+			{Name: "Office Wifi", Host: "192.168.86.105", Ms: office},
+		}
+	}
+	steps := []NetSample{
+		{Wifi: &Hop{Ms: 112}, Points: pts(20)},
+		{Wifi: &Hop{Ms: 451, Loss: 20}, Points: pts(10)}, // slow and losing a little: bad
+		{Wifi: &Hop{Ms: 1749, Loss: 40}, Points: pts(9)}, // bad
+		{Wifi: &Hop{Ms: 314, Loss: 60}, Points: pts(14)}, // third bad minute: alert
+		{Wifi: &Hop{Ms: 12}, Points: pts(7)},
+	}
+	for range wellNeed {
+		steps = append(steps, NetSample{Wifi: &Hop{Ms: 10}, Points: pts(5)})
+	}
+	for i := range steps {
+		steps[i].Main, steps[i].T = "Attic Wifi", t0.Add(time.Duration(i)*time.Minute)
+		w.trackSick(steps[i], steps[i].T)
+		w.samples = append(w.samples, steps[i])
+	}
+	var got []string
+	for _, ev := range e.Recent() {
+		got = append(got, ev.Device)
+	}
+	if len(got) != 2 || !strings.HasPrefix(got[1], "Office Wifi's link to Attic Wifi is dropping about half its traffic (40% lost)") ||
+		got[0] != "Office Wifi is healthy again (struggled 3m)" {
+		t.Errorf("feed = %q", got)
+	}
+	if len(w.struggles) != 1 || w.struggles[0].IP != "192.168.86.105" || w.struggles[0].Worst != 60 || w.struggles[0].WorstMs != 1749 ||
+		w.struggles[0].End.Sub(w.struggles[0].Start) != 3*time.Minute {
+		t.Errorf("struggles = %+v", w.struggles)
+	}
+	if ok, words := Diagnose(steps[1]); ok || !strings.HasPrefix(words, "Office Wifi's link to Attic Wifi is dropping some") {
+		t.Errorf("diagnose = %q", words)
+	}
+	v := viaLink(w.samples, w.samples[len(w.samples)-1].T)
+	if v == nil || v.Point != "Office Wifi" || v.Main != "Attic Wifi" || v.Minutes != len(steps) || v.ExtraMs != 5 {
+		t.Errorf("via = %+v", v)
+	}
+	// The server on the main unit itself: no point in between.
+	if _, ok := viaPoint(NetSample{Wifi: &Hop{Ms: 3}, Points: pts(9)}); ok {
+		t.Error("viaPoint with the server on the main unit")
+	}
+}
+
+func TestBackfillStruggles(t *testing.T) {
+	w := &NetWatch{}
+	t0 := mustTime(t, "2026-12-07 21:10")
+	var ss []NetSample
+	for i := range 12 {
+		s := NetSample{T: t0.Add(time.Duration(i) * time.Minute), Wifi: &Hop{Ms: 10},
+			Points: []Hop{{Name: "Office Wifi", Host: "192.168.86.105", Ms: 5}}}
+		if i >= 2 && i < 7 {
+			s.Wifi = &Hop{Ms: 300, Loss: 40}
+		}
+		ss = append(ss, s)
+	}
+	w.backfillStruggles(ss[:8]) // still struggling at the end of what's on disk
+	if len(w.struggles) != 1 || !w.struggles[0].Start.Equal(t0.Add(2*time.Minute)) || !w.struggles[0].End.Equal(t0.Add(7*time.Minute)) || w.meshSick != nil {
+		t.Errorf("struggles = %+v", w.struggles)
 	}
 }
 

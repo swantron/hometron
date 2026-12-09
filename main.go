@@ -323,6 +323,9 @@ func routes(providers []Provider, events *Events, lan *Network, snaps *Snapshots
 			return
 		}
 		res, err := owner.Command(r.Context(), id, req.Command, req.Params)
+		if i := strings.LastIndex(req.Command, "."); i >= 0 && strings.Contains(req.Command, "CameraLiveStream") {
+			log.Printf("camera %s: %s (err: %v)", shortID(id), req.Command[i+1:], err)
+		}
 		if errors.Is(err, errNotAllowed) {
 			http.Error(w, err.Error(), http.StatusForbidden)
 			return
@@ -563,13 +566,63 @@ func httpErr(w http.ResponseWriter, err error) {
 	http.Error(w, err.Error(), status)
 }
 
+// logRequests logs every change request after it's handled: its status, how long it took,
+// and roughly what sent it, so a button that "does nothing" on one phone can be traced.
 func logRequests(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != "GET" {
-			log.Printf("%s %s", r.Method, r.URL.Path)
+		if r.Method == "GET" {
+			h.ServeHTTP(w, r)
+			return
 		}
-		h.ServeHTTP(w, r)
+		start := time.Now()
+		sw := &statusWriter{ResponseWriter: w, status: 200}
+		h.ServeHTTP(sw, r)
+		log.Printf("%s %s -> %d in %dms (%s)", r.Method, r.URL.Path, sw.status, time.Since(start).Milliseconds(), client(r))
 	})
+}
+
+type statusWriter struct {
+	http.ResponseWriter
+	status int
+}
+
+func (s *statusWriter) WriteHeader(code int) { s.status = code; s.ResponseWriter.WriteHeader(code) }
+func (s *statusWriter) Flush() {
+	if f, ok := s.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+// client is a short name for what sent a request: the device kind and browser, and
+// whether it came through the Tailscale HTTPS name.
+func client(r *http.Request) string {
+	ua := r.UserAgent()
+	kind := "other"
+	for _, k := range []struct{ match, name string }{
+		{"HeadlessChrome", "server's headless Chrome"}, {"iPhone", "iPhone"}, {"iPad", "iPad"},
+		{"Android", "Android"}, {"Macintosh", "Mac"}, {"Windows", "Windows"}, {"curl", "curl"},
+	} {
+		if strings.Contains(ua, k.match) {
+			kind = k.name
+			break
+		}
+	}
+	switch {
+	case strings.Contains(ua, "Firefox/"):
+		kind += " Firefox"
+	case strings.Contains(ua, "Edg/"):
+		kind += " Edge"
+	case strings.Contains(ua, "Chrome/") || strings.Contains(ua, "CriOS/"):
+		if kind != "server's headless Chrome" {
+			kind += " Chrome"
+		}
+	case strings.Contains(ua, "Safari/"):
+		kind += " Safari"
+	}
+	if r.Header.Get("X-Forwarded-Host") != "" {
+		kind += ", via https"
+	}
+	return kind
 }
 
 func isLoopback(remoteAddr string) bool {
@@ -602,4 +655,12 @@ func shortUA(ua string) string {
 		browser = "Safari"
 	}
 	return strings.TrimSpace(platform + " " + browser)
+}
+
+// shortID is enough of a long Google device id to tell cameras apart in the log.
+func shortID(id string) string {
+	if len(id) > 12 {
+		return id[len(id)-8:]
+	}
+	return id
 }

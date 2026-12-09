@@ -58,7 +58,9 @@ type NetWatch struct {
 	savedUnits map[string]string // units as last written to mesh.json
 	meshDown   map[string]*meshState
 
-	meshSick map[string]*sickState // ip -> is its link to the main unit struggling
+	meshSick     map[string]*sickState // ip -> is its link to the main unit struggling
+	struggles    []MeshDrop            // stretches of a point's link to the main unit going bad, newest first
+	struggleFrom time.Time             // when struggles began being kept
 
 	home   string    // the main Google Wifi unit's address: the server's gateway when it's on the home network
 	away   bool      // the server is on some other network (its gateway isn't home)
@@ -103,6 +105,9 @@ type MeshDrop struct {
 	End       time.Time `json:"end,omitempty"`
 	Restarted bool      `json:"restarted,omitempty"` // its uptime reset while it was gone
 	OutF      *float64  `json:"outF,omitempty"`      // outside temperature when it dropped
+	Struggle  bool      `json:"struggle,omitempty"`  // it stayed up, but its link to the main unit went bad
+	Worst     int       `json:"worst,omitempty"`     // struggle: the worst minute's loss, percent
+	WorstMs   int       `json:"worstMs,omitempty"`   // struggle: the slowest minute's round trip across the link
 }
 
 type RouterInfo struct {
@@ -116,14 +121,22 @@ type RouterInfo struct {
 	LED       string    `json:"led,omitempty"` // the unit's own light state, e.g. CONNECTED
 	Seen      time.Time `json:"seen"`
 
+	// Points only: the unit its traffic goes through (from its own status page; only the
+	// Nest Wifi routers report it) and whether that link is a cable.
+	Uplink      string `json:"uplink,omitempty"`
+	UplinkWired bool   `json:"uplinkWired,omitempty"`
+
 	// view only
-	Ping    *Hop       `json:"ping,omitempty"`
-	Avail24 *float64   `json:"avail24,omitempty"` // percent of the last day's minutes it answered
-	Avail7  *float64   `json:"avail7,omitempty"`
-	Drops7  int        `json:"drops7,omitempty"`
-	Drops   []MeshDrop `json:"drops,omitempty"` // newest first
+	Ping       *Hop       `json:"ping,omitempty"`
+	Struggles7 int        `json:"struggles7,omitempty"` // bad-link stretches in the last 7 days
+	Struggles  []MeshDrop `json:"struggles,omitempty"`  // newest first
+	Avail24    *float64   `json:"avail24,omitempty"`    // percent of the last day's minutes it answered
+	Avail7     *float64   `json:"avail7,omitempty"`
+	Drops7     int        `json:"drops7,omitempty"`
+	Drops      []MeshDrop `json:"drops,omitempty"` // newest first
 
 	upstream string // root only: the router it plugs into
+	uplinkIP string // points: the unit it connects through
 }
 
 type TailNode struct {
@@ -165,6 +178,7 @@ func newNetWatch(stateDir string, lan *Network, events *Events) *NetWatch {
 		json.Unmarshal(b, &saved)
 	}
 	w.meshLog, w.meshFrom = saved.Drops, saved.Since
+	w.struggles, w.struggleFrom = saved.Struggles, saved.StrugglesFrom
 	w.savedUnits = saved.Units
 	w.home = saved.Home
 	for ip, name := range saved.Units {
@@ -172,9 +186,31 @@ func newNetWatch(stateDir string, lan *Network, events *Events) *NetWatch {
 	}
 	if w.meshFrom.IsZero() {
 		w.meshFrom = time.Now()
+	}
+	if w.struggleFrom.IsZero() {
+		w.backfillStruggles(w.read(time.Now().Add(-7 * 24 * time.Hour)))
+	}
+	if saved.Since.IsZero() || saved.StrugglesFrom.IsZero() {
 		w.saveMesh()
 	}
 	return w
+}
+
+// backfillStruggles replays the minutes already on disk through the bad-link tracker, so
+// the struggle log starts with the last few days instead of empty. Nothing is announced.
+func (w *NetWatch) backfillStruggles(samples []NetSample) {
+	for _, s := range samples {
+		w.sickStep(s, s.T)
+	}
+	w.mu.Lock()
+	for ip, st := range w.meshSick {
+		if d := w.openStruggle(ip); d != nil {
+			d.End = st.lastBad.Add(time.Minute)
+		}
+	}
+	w.meshSick = nil
+	w.struggleFrom = time.Now()
+	w.mu.Unlock()
 }
 
 func (w *NetWatch) Run(ctx context.Context) {
@@ -287,27 +323,35 @@ func (w *NetWatch) tick(ctx context.Context, now time.Time) {
 // struggling link is worse than a dead one: the point keeps broadcasting, so phones and
 // laptops near it stay connected to it and get no internet.
 type sickState struct {
-	recent []bool // the last few minutes, newest last: was the link bad?
-	sick   bool
-	since  time.Time
-	good   int // healthy minutes in a row since it got sick
+	recent  []bool // the last few minutes, newest last: was the link bad?
+	loss    []int  // the link's loss in those minutes
+	ms      []float64
+	sick    bool
+	since   time.Time
+	lastBad time.Time
+	good    int // healthy minutes in a row since it got sick
 }
 
 const (
 	sickWindow = 4 // minutes looked at
 	sickNeed   = 3 // bad minutes among them to call the link struggling
 	wellNeed   = 5 // healthy minutes in a row to call it fine again
+	slowLink   = 150.0
 )
 
 // pointBad says whether this minute shows the point's link to the main unit struggling.
 // With the server on the main unit, its pings to the point cross that link, so losses or
 // slow answers are the link's. With the server connected through the point, the point
-// answers but the main unit beyond it doesn't.
+// answers but the main unit beyond it doesn't, or answers slowly.
 func pointBad(s NetSample, p Hop) bool {
 	if lossy(s.Wifi, 40) {
 		// Only the point the server connects through is to blame (the others answer by way
 		// of it); none answering means the server's own Wi-Fi is down, not a point's link.
 		return p.Name == upPoint(s, 40)
+	}
+	if v, ok := viaPoint(s); ok && v.Host == p.Host {
+		// The server connects through this point: the main unit is one link past it.
+		return s.Wifi.Loss >= 20 || s.Wifi.Ms-p.Ms > slowLink
 	}
 	// Slowness counts only beyond the server's own first hop: when the server's Wi-Fi is
 	// slow every ping is slow, the point's included, and that isn't the point's link.
@@ -315,28 +359,90 @@ func pointBad(s NetSample, p Hop) bool {
 	if s.Wifi != nil && s.Wifi.ok() {
 		base = s.Wifi.Ms
 	}
-	return p.Loss >= 20 || p.Ms-base > 150
+	return p.Loss >= 20 || p.Ms-base > slowLink
 }
 
-func sickWords(s NetSample, p Hop) string {
+// serversPoint: the server reaches the main unit through p this minute.
+func serversPoint(s NetSample, p Hop) bool {
+	if lossy(s.Wifi, 40) {
+		return p.Name == upPoint(s, 40)
+	}
+	v, ok := viaPoint(s)
+	return ok && v.Host == p.Host
+}
+
+// linkLoss and linkMs are the loss and round trip across p's link to the main unit: for the
+// server's own point that's the main unit's answer, for the others their own.
+func linkLoss(s NetSample, p Hop) int {
+	if serversPoint(s, p) {
+		return s.Wifi.Loss
+	}
+	return p.Loss
+}
+
+func linkMs(s NetSample, p Hop) float64 {
+	if serversPoint(s, p) {
+		if s.Wifi.ok() {
+			return s.Wifi.Ms
+		}
+		return 0
+	}
+	return p.Ms
+}
+
+// linkWords says how bad a link is: "dropping about half its traffic (60% lost)".
+func linkWords(loss int, ms float64) string {
+	switch {
+	case loss >= 100:
+		return "down"
+	case loss >= 70:
+		return fmt.Sprintf("dropping most of its traffic (%d%% lost)", loss)
+	case loss >= 35:
+		return fmt.Sprintf("dropping about half its traffic (%d%% lost)", loss)
+	case loss >= 20:
+		return fmt.Sprintf("dropping some of its traffic (%d%% lost)", loss)
+	case ms >= 1000:
+		return fmt.Sprintf("very slow (%.1f s round trips)", ms/1000)
+	}
+	return fmt.Sprintf("very slow (%.0f ms round trips)", ms)
+}
+
+// sickWords is the alert for a point whose link went bad; loss and ms describe the bad
+// minutes that tipped it (average loss, slowest round trip).
+func sickWords(s NetSample, p Hop, loss int, ms float64) string {
 	fix := "Switch to a hotspot if you need to stay online, or unplug " + p.Name + " for 10 seconds."
 	switch {
-	case lossy(s.Wifi, 40):
-		return p.Name + " can't reach " + mainName(s) + ": anything connected through it (including the server) has no internet. " + fix
 	case !p.ok():
 		return p.Name + " dropped off the mesh. Devices near it should move to another unit; if yours doesn't, switch to a hotspot."
+	case serversPoint(s, p) && loss >= 100:
+		return p.Name + " can't reach " + mainName(s) + ": anything connected through it (including the server) has no internet. " + fix
+	case serversPoint(s, p):
+		return p.Name + "'s link to " + mainName(s) + " is " + linkWords(loss, ms) + ": anything connected through it (including the server) has slow, patchy internet. " + fix
 	}
-	return fmt.Sprintf("%s's link to %s is struggling (%d%% loss, %.0f ms). Devices connected to it may lose internet without switching. %s", p.Name, mainName(s), p.Loss, p.Ms, fix)
+	return p.Name + "'s link to " + mainName(s) + " is " + linkWords(loss, ms) + ". Devices connected to it may lose internet without switching. " + fix
 }
 
 // trackSick raises a "mesh" alert (pushed to phones) when a point's link has been bad
-// for 3 of the last 4 minutes, and another when it's been healthy for 5 in a row.
+// for 3 of the last 4 minutes, and another when it's been healthy for 5 in a row. Each
+// stretch goes in the struggle log.
 func (w *NetWatch) trackSick(s NetSample, now time.Time) {
-	if s.OffHome {
-		return
+	posts, changed := w.sickStep(s, now)
+	if changed {
+		w.saveMesh()
 	}
-	var posts []Event
+	for _, e := range posts {
+		if w.events != nil {
+			w.events.Post(e)
+		}
+	}
+}
+
+func (w *NetWatch) sickStep(s NetSample, now time.Time) (posts []Event, changed bool) {
+	if s.OffHome {
+		return nil, false
+	}
 	w.mu.Lock()
+	defer w.mu.Unlock()
 	if w.meshSick == nil {
 		w.meshSick = map[string]*sickState{}
 	}
@@ -352,36 +458,70 @@ func (w *NetWatch) trackSick(s NetSample, now time.Time) {
 			w.meshSick[p.Host] = st
 		}
 		bad := pointBad(s, p)
-		st.recent = append(st.recent, bad)
+		loss, ms := linkLoss(s, p), linkMs(s, p)
+		st.recent, st.loss, st.ms = append(st.recent, bad), append(st.loss, loss), append(st.ms, ms)
 		if len(st.recent) > sickWindow {
-			st.recent = st.recent[len(st.recent)-sickWindow:]
+			k := len(st.recent) - sickWindow
+			st.recent, st.loss, st.ms = st.recent[k:], st.loss[k:], st.ms[k:]
 		}
-		n := 0
-		for _, b := range st.recent {
-			if b {
-				n++
+		if bad {
+			st.lastBad = now
+		}
+		n, first, sum, worst, slowest := 0, -1, 0, 0, 0.0
+		for i, b := range st.recent {
+			if !b {
+				continue
 			}
+			n++
+			if first < 0 {
+				first = i
+			}
+			sum += st.loss[i]
+			worst = max(worst, st.loss[i])
+			slowest = max(slowest, st.ms[i])
 		}
 		switch {
 		case !st.sick && n >= sickNeed:
-			st.sick, st.since, st.good = true, now, 0
-			posts = append(posts, Event{Time: now, DeviceID: "mesh:" + p.Host, Kind: "mesh", Device: sickWords(s, p)})
+			st.sick, st.good = true, 0
+			st.since = now.Add(-time.Duration(len(st.recent)-1-first) * time.Minute)
+			posts = append(posts, Event{Time: now, DeviceID: "mesh:" + p.Host, Kind: "mesh", Device: sickWords(s, p, (sum+n/2)/n, slowest)})
+			w.struggles = append([]MeshDrop{{Unit: p.Name, IP: p.Host, Start: st.since, Struggle: true, Worst: worst, WorstMs: int(slowest)}}, w.struggles...)
+			if len(w.struggles) > 300 {
+				w.struggles = w.struggles[:300]
+			}
+			changed = true
 		case st.sick && bad:
 			st.good = 0
+			if d := w.openStruggle(p.Host); d != nil {
+				d.Worst, d.WorstMs = max(d.Worst, loss), max(d.WorstMs, int(ms))
+			}
 		case st.sick:
 			if st.good++; st.good >= wellNeed {
-				st.sick, st.recent = false, nil
+				st.sick, st.recent, st.loss, st.ms = false, nil, nil, nil
+				end := st.lastBad.Add(time.Minute)
+				if d := w.openStruggle(p.Host); d != nil {
+					d.End = end
+				}
+				changed = true
 				posts = append(posts, Event{Time: now, DeviceID: "mesh:" + p.Host, Kind: "mesh",
-					Device: p.Name + " is healthy again (struggled " + shortDur(now.Sub(st.since)) + ")"})
+					Device: p.Name + " is healthy again (struggled " + shortDur(end.Sub(st.since)) + ")"})
 			}
 		}
 	}
-	w.mu.Unlock()
-	for _, e := range posts {
-		if w.events != nil {
-			w.events.Post(e)
+	return posts, changed
+}
+
+// openStruggle is the point's struggle still under way, if any. Holds w.mu.
+func (w *NetWatch) openStruggle(ip string) *MeshDrop {
+	for i := range w.struggles {
+		if w.struggles[i].IP == ip {
+			if w.struggles[i].End.IsZero() {
+				return &w.struggles[i]
+			}
+			return nil
 		}
 	}
+	return nil
 }
 
 // trackPoints turns per-minute pings of each Wi-Fi point into drops: two missed minutes
@@ -485,8 +625,8 @@ func (w *NetWatch) read(since time.Time) []NetSample {
 		return nil
 	}
 	defer f.Close()
-	if st, err := f.Stat(); err == nil && st.Size() > 1<<20 {
-		f.Seek(st.Size()-1<<20, io.SeekStart) // ~4 days of lines; a day is all we chart
+	if st, err := f.Stat(); err == nil && st.Size() > 8<<20 {
+		f.Seek(st.Size()-8<<20, io.SeekStart) // ~9 days of lines at ~0.9 MB a day with four Wi-Fi units
 	}
 	var out []NetSample
 	sc := bufio.NewScanner(f)
@@ -506,8 +646,10 @@ func Diagnose(s NetSample) (ok bool, words string) {
 	switch {
 	case s.OffHome:
 		return false, "The server is on a different Wi-Fi network, not the home Google Wifi, so it can't see the house"
-	case lossy(s.Wifi, 60) && upPoint(s, 60) != "":
-		return false, upPoint(s, 60) + " can't reach " + mainName(s) + ": anything connected through it is offline, including the server"
+	case lossy(s.Wifi, 100) && upPoint(s, 40) != "":
+		return false, upPoint(s, 40) + " can't reach " + mainName(s) + ": anything connected through it is offline, including the server"
+	case lossy(s.Wifi, 40) && upPoint(s, 40) != "":
+		return false, upPoint(s, 40) + "'s link to " + mainName(s) + " is " + linkWords(s.Wifi.Loss, s.Wifi.Ms) + ": anything connected through it, including the server, has patchy internet"
 	case s.Wifi != nil && !s.Wifi.ok():
 		return false, "Can't reach the Google Wifi from the server (could be the server's own Wi-Fi)"
 	case s.Router != nil && !s.Router.ok() && (s.Internet == nil || !s.Internet.ok()):
@@ -516,6 +658,9 @@ func Diagnose(s NetSample) (ok bool, words string) {
 		return false, "Your routers are fine; the ISP isn't answering"
 	case s.Internet != nil && !s.Internet.ok():
 		return false, "Routers and the ISP answer, but the internet beyond doesn't"
+	case viaSlow(s) != "":
+		v, _ := viaPoint(s)
+		return false, v.Name + "'s link to " + mainName(s) + " is " + linkWords(s.Wifi.Loss, s.Wifi.Ms) + ": anything connected through it, including the server, has patchy internet"
 	case downPoint(s) != "":
 		return false, downPoint(s) + " isn't reachable: devices near it may be offline"
 	case s.DNSms < 0:
@@ -533,12 +678,16 @@ type meshFile struct {
 	Drops []MeshDrop        `json:"drops"`
 	Units map[string]string `json:"units,omitempty"` // ip -> name: the points to watch from the first minute after a restart
 	Home  string            `json:"home,omitempty"`  // the main unit's address, so a restart knows the home network
+
+	Struggles     []MeshDrop `json:"struggles,omitempty"`
+	StrugglesFrom time.Time  `json:"strugglesFrom,omitempty"`
 }
 
 func (w *NetWatch) saveMesh() {
 	w.mu.Lock()
 	w.savedUnits = w.unitList()
-	b, _ := json.MarshalIndent(meshFile{Since: w.meshFrom, Drops: w.meshLog, Units: w.unitList(), Home: w.home}, "", " ")
+	b, _ := json.MarshalIndent(meshFile{Since: w.meshFrom, Drops: w.meshLog, Units: w.unitList(), Home: w.home,
+		Struggles: w.struggles, StrugglesFrom: w.struggleFrom}, "", " ")
 	w.mu.Unlock()
 	if w.meshPath != "" {
 		os.WriteFile(w.meshPath, b, 0o600)
@@ -574,6 +723,39 @@ func upPoint(s NetSample, pct int) string {
 	return s.Points[best].Name
 }
 
+// viaPoint is the Wi-Fi point the server connects through: the fastest point to answer,
+// when it answers faster than the main unit (pings to the main unit cross its link) or
+// the main unit isn't answering. ok is false when the server is on the main unit itself.
+func viaPoint(s NetSample) (Hop, bool) {
+	if s.Wifi == nil {
+		return Hop{}, false
+	}
+	best := -1
+	for i, p := range s.Points {
+		if p.Loss < 40 && (best < 0 || p.Ms < s.Points[best].Ms) {
+			best = i
+		}
+	}
+	if best < 0 {
+		return Hop{}, false
+	}
+	p := s.Points[best]
+	return p, lossy(s.Wifi, 40) || p.Ms < s.Wifi.Ms
+}
+
+// viaSlow names the server's point when its link to the main unit is losing some pings
+// or slow this minute (but not so broken that the main unit stops answering).
+func viaSlow(s NetSample) string {
+	v, ok := viaPoint(s)
+	if !ok || lossy(s.Wifi, 40) {
+		return ""
+	}
+	if s.Wifi.Loss >= 20 || s.Wifi.Ms-v.Ms > slowLink {
+		return v.Name
+	}
+	return ""
+}
+
 // mainName is the main Wi-Fi unit's name as of the sample.
 func mainName(s NetSample) string {
 	if s.Main != "" {
@@ -604,8 +786,10 @@ func cause(s NetSample) (why string, local bool) {
 	switch {
 	case s.OffHome:
 		return "the server was on a different Wi-Fi network", true
-	case lossy(s.Wifi, bad) && upPoint(s, bad) != "":
+	case lossy(s.Wifi, 100) && upPoint(s, bad) != "":
 		return upPoint(s, bad) + " lost its link to " + mainName(s) + " (the server connects through it)", true
+	case lossy(s.Wifi, bad) && upPoint(s, bad) != "":
+		return upPoint(s, bad) + "'s link to " + mainName(s) + " was dropping traffic (the server connects through it)", true
 	case lossy(s.Wifi, bad):
 		return "the server lost its Wi-Fi connection", true
 	case lossy(s.Router, bad):
@@ -723,7 +907,10 @@ func (w *NetWatch) checkRouters(ctx context.Context, gw string, now time.Time) {
 		r.UptimeSec, r.Firmware, r.Seen = st.System.Uptime, st.Software.SoftwareVersion, now
 		r.Updating = st.Software.UpdateStatus != "" && st.Software.UpdateStatus != "idle"
 		r.LED = st.System.LedAnimation
-		r.upstream = ""
+		r.upstream, r.uplinkIP, r.UplinkWired = "", "", false
+		if !r.Root && net.ParseIP(st.WAN.GatewayIPAddress) != nil {
+			r.uplinkIP, r.UplinkWired = st.WAN.GatewayIPAddress, st.WAN.EthernetLink
+		}
 		if r.Root {
 			on := st.WAN.Online
 			r.Online = &on
@@ -785,6 +972,7 @@ type gwifiStatus struct {
 	WAN struct {
 		Online           bool   `json:"online"`
 		GatewayIPAddress string `json:"gatewayIpAddress"`
+		EthernetLink     bool   `json:"ethernetLink"`
 	} `json:"wan"`
 }
 
@@ -1181,6 +1369,18 @@ type NetHealthView struct {
 	Routers   []RouterInfo `json:"routers,omitempty"`
 	Tailscale []TailNode   `json:"tailscale,omitempty"`
 	Link      *LinkInfo    `json:"link,omitempty"`
+	Via       *ViaLink     `json:"via,omitempty"`
+}
+
+// ViaLink is the link from the point the server connects through to the main unit, over
+// the last hour: how much longer the main unit takes to answer than the point, and the
+// pings lost on the way.
+type ViaLink struct {
+	Point   string  `json:"point"`
+	Main    string  `json:"main"`
+	ExtraMs float64 `json:"extraMs"`
+	Loss    float64 `json:"loss"`
+	Minutes int     `json:"minutes"`
 }
 
 func (w *NetWatch) View(withSamples bool) NetHealthView {
@@ -1198,7 +1398,19 @@ func (w *NetWatch) View(withSamples bool) NetHealthView {
 	now := time.Now()
 	for _, r := range w.routers {
 		u := *r
+		if up := w.routers[u.uplinkIP]; up != nil && !u.Root {
+			u.Uplink = up.Name
+		}
 		if !u.Root {
+			for _, d := range w.struggles {
+				if d.IP != u.IP || d.Start.Before(now.AddDate(0, 0, -7)) {
+					continue
+				}
+				u.Struggles7++
+				if len(u.Struggles) < 8 {
+					u.Struggles = append(u.Struggles, d)
+				}
+			}
 			total, okN := 0, 0
 			for _, s := range w.samples {
 				for _, p := range s.Points {
@@ -1247,5 +1459,40 @@ func (w *NetWatch) View(withSamples bool) NetHealthView {
 		l := *w.link
 		v.Link = &l
 	}
+	v.Via = viaLink(w.samples, now)
 	return v
+}
+
+// viaLink sums up the last hour of the server's point's link, if the server is on a point.
+func viaLink(samples []NetSample, now time.Time) *ViaLink {
+	if len(samples) == 0 {
+		return nil
+	}
+	cur, ok := viaPoint(samples[len(samples)-1])
+	if !ok {
+		return nil
+	}
+	var extra []float64
+	loss, n := 0, 0
+	for i := len(samples) - 1; i >= 0 && samples[i].T.After(now.Add(-time.Hour)); i-- {
+		s := samples[i]
+		v, ok := viaPoint(s)
+		if !ok || v.Host != cur.Host || s.OffHome {
+			continue
+		}
+		n++
+		loss += s.Wifi.Loss
+		if s.Wifi.ok() {
+			extra = append(extra, max(0, s.Wifi.Ms-v.Ms))
+		}
+	}
+	if n == 0 {
+		return nil
+	}
+	sort.Float64s(extra)
+	l := &ViaLink{Point: cur.Name, Main: mainName(samples[len(samples)-1]), Loss: round(float64(loss) / float64(n)), Minutes: n}
+	if len(extra) > 0 {
+		l.ExtraMs = round(extra[len(extra)/2])
+	}
+	return l
 }

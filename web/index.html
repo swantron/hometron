@@ -1019,6 +1019,10 @@ function renderHealth({ net: n, internet: net }) {
     const weak = !l.wired && (l.signal <= -70 || l.rateMbps < 50);
     cards.push(h('div', { class: 'card' }, h('h3', {}, 'This server’s connection'),
       l.wired ? kv('Link', 'wired') : kv('Wi-Fi', `${l.band || ''} · ${l.signal} dBm · ${l.rateMbps} Mbps link`, weak ? 'warnc' : ''),
+      n.via ? kv('Connects through', n.via.point) : null,
+      n.via ? kv(`${n.via.point} → ${n.via.main}`, `+${Math.round(n.via.extraMs)} ms · ${n.via.loss < 1 ? 'no' : Math.round(n.via.loss) + '%'} loss, last hour`,
+        n.via.loss >= 10 || n.via.extraMs >= 150 ? 'badc' : n.via.loss >= 2 || n.via.extraMs >= 40 ? 'warnc' : '') : null,
+      n.via ? h('div', { class: 'dim', style: 'margin-top:6px' }, `The server reaches ${n.via.main} by way of ${n.via.point}, so this is how that unit's own link is doing right now.`) : null,
       weak ? h('div', { class: 'dim', style: 'margin-top:6px' }, 'Weak link: fine for watching the network, which is why speed tests run on your device instead.') : null));
   }
   const recent = events.filter(e => e.kind === 'network' || e.kind === 'internet').slice(0, 8);
@@ -1043,13 +1047,30 @@ function unitBlock(r, samples) {
   ];
   if (r.led && r.led !== 'CONNECTED') kids.push(kv('Light', r.led.toLowerCase().replace(/_/g, ' '), 'warnc'));
   if (!r.root) {
+    if (r.uplink) kids.push(kv('Connects to', `${r.uplink} · ${r.uplinkWired ? 'cable' : 'wireless'}`));
     if (r.avail24 != null) kids.push(kv('Reachable', `${pct(r.avail24)} today` + (r.avail7 != null ? ` · ${pct(r.avail7)} week` : '') + ` · ${r.drops7 || 0} drop${r.drops7 === 1 ? '' : 's'}`, r.avail24 < 99 ? 'warnc' : ''));
+    const main = samples.length ? samples[samples.length - 1].main || 'the main unit' : 'the main unit';
+    const n7 = r.struggles7 || 0;
+    kids.push(kv(`Link to ${main}`, n7 ? `went bad ${n7} time${n7 === 1 ? '' : 's'} this week` : 'no trouble this week', n7 >= 3 ? 'badc' : n7 ? 'warnc' : ''));
     const strip = meshStrip(r.ip, samples);
     if (strip) kids.push(strip);
-    for (const d of (r.drops || []).slice(0, 5)) kids.push(kv(
+    // A bad-link stretch that was mostly the point being gone is already in the drop log.
+    const covered = d => {
+      const a = new Date(d.start), b = d.end ? new Date(d.end) : new Date();
+      const gone = (r.drops || []).reduce((sum, x) => sum + Math.max(0, Math.min(b, new Date(x.end)) - Math.max(a, new Date(x.start))), 0);
+      return gone >= 0.7 * (b - a);
+    };
+    const log = [...(r.drops || []), ...(r.struggles || []).filter(d => !covered(d))].sort((a, b) => new Date(b.start) - new Date(a.start));
+    for (const d of log.slice(0, 6)) kids.push(kv(
       new Date(d.start).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' }),
-      `${durMin(d.start, d.end)}${d.restarted ? ' · restarted' : ' · lost link'}${d.outF != null ? ` · ${Math.round(d.outF)}° out` : ''}`, 'badc'));
-    const cold = (r.drops || []).filter(d => d.outF != null && d.outF < 32).length;
+      d.struggle
+        ? `${d.end ? durMin(d.start, d.end) : 'now'} · bad link · ${d.worst >= 100 ? 'cut off at worst' : d.worst ? `up to ${d.worst}% lost` : 'slow'}${d.worstMs >= 300 ? ` · ${d.worstMs >= 1000 ? (d.worstMs / 1000).toFixed(1) + ' s' : d.worstMs + ' ms'} round trips` : ''}`
+        : `${durMin(d.start, d.end)}${d.restarted ? ' · restarted' : ' · lost link'}${d.outF != null ? ` · ${Math.round(d.outF)}° out` : ''}`,
+      d.struggle ? 'warnc' : 'badc'));
+    const hint = linkHint(r, main);
+    if (hint) kids.push(h('div', { class: 'dim', style: 'margin-top:6px' }, hint));
+    // Only for a unit that could be out in the cold; indoors, freezing weather outside is just December.
+    const cold = /garage|shed|barn|porch|patio|outdoor|outside|basement/i.test(r.name) ? (r.drops || []).filter(d => d.outF != null && d.outF < 32).length : 0;
     if (cold >= 2 && cold >= (r.drops || []).length / 2) kids.push(h('div', { class: 'dim', style: 'margin-top:6px' },
       `${cold} of the recent drops happened below freezing outside. Google rates these units for roughly 32–95°F, so if this point is in an unheated garage, the cold is a likely cause.`));
   }
@@ -1058,21 +1079,58 @@ function unitBlock(r, samples) {
   return h('div', { style: 'margin-bottom:10px' }, kids);
 }
 
-// meshStrip: one tick per sampled minute over 24 h, green answered / red missed.
+// viaPoint: the Wi-Fi point the server connects through (it answers faster than the main
+// unit, whose pings cross its link), or null when the server is on the main unit itself.
+// Same rule as viaPoint in netwatch.go.
+function viaPoint(s) {
+  if (!s.wifi) return null;
+  const ok = (s.points || []).filter(p => p.loss < 40);
+  if (!ok.length) return null;
+  const p = ok.reduce((a, b) => b.ms < a.ms ? b : a);
+  return s.wifi.loss >= 40 || p.ms < s.wifi.ms ? p : null;
+}
+// linkState: how one minute looked for a point's link to the main unit: 'down', 'bad', 'blip' or 'ok'.
+function linkState(s, p) {
+  const v = viaPoint(s);
+  if (v && v.host === p.host) { // the server is on this point: the main unit beyond it shows the link
+    if (s.wifi.loss >= 100) return 'down';
+    return s.wifi.loss >= 20 || s.wifi.ms - p.ms > 150 ? 'bad' : 'ok';
+  }
+  if (p.loss >= 100) return 'down';
+  const base = s.wifi && s.wifi.loss < 100 ? s.wifi.ms : 0;
+  return p.loss >= 20 || p.ms - base > 150 ? 'bad' : p.loss > 0 ? 'blip' : 'ok';
+}
+// linkHint: when a point's link keeps going bad, say when, and what usually fixes it.
+function linkHint(r, main) {
+  const ss = (r.struggles || []).filter(d => Date.now() - new Date(d.start) < 7 * 864e5);
+  if (ss.length < 2) return null;
+  const part = d => { const hr = new Date(d.start).getHours(); return hr >= 5 && hr < 11 ? 'mornings' : hr < 17 && hr >= 11 ? 'afternoons' : hr >= 17 && hr < 23 ? 'evenings' : 'overnight'; };
+  const by = {};
+  for (const d of ss) by[part(d)] = (by[part(d)] || 0) + 1;
+  const [top, n] = Object.entries(by).sort((a, b) => b[1] - a[1])[0];
+  const when = n >= 2 && n > ss.length / 2 ? `, mostly ${top}` : '';
+  if (r.uplinkWired) return `Its cable to ${main} keeps dropping out${when}: check the cable and the ports at both ends.`;
+  return `Its wireless link to ${main} went bad ${ss.length} times this week${when}. ` +
+    `That usually means it's too far from ${main}, or there's a floor or a few walls in between. Restarting it only buys time. ` +
+    `Moving it closer to ${main}, or higher up (a shelf, not the floor), is what fixes it.`;
+}
+// meshStrip: one tick per sampled minute over 24 h for a point's link to the main unit:
+// green fine, amber bad (losing pings or slow), red cut off or not answering.
 function meshStrip(ip, samples) {
-  const pts = samples.map(s => ({ t: new Date(s.t).getTime(), p: (s.points || []).find(p => p.host === ip) })).filter(x => x.p);
+  const pts = samples.filter(s => !s.offHome).map(s => ({ s, t: new Date(s.t).getTime(), p: (s.points || []).find(p => p.host === ip) })).filter(x => x.p);
   if (pts.length < 2) return null;
   const W = 600, H = 14, t1 = Date.now(), t0 = t1 - 24 * 3600e3;
   const ns = 'http://www.w3.org/2000/svg';
   const svg = document.createElementNS(ns, 'svg');
   svg.setAttribute('viewBox', `0 0 ${W} ${H}`); svg.setAttribute('preserveAspectRatio', 'none');
   svg.setAttribute('style', 'width:100%;height:14px;display:block;margin:4px 0;border-radius:3px;background:#202731');
-  svg.setAttribute('aria-label', 'Reachable over the last 24 hours');
-  for (const { t, p } of pts) {
+  svg.setAttribute('aria-label', 'Link to the main unit over the last 24 hours');
+  for (const { s, t, p } of pts) {
     const r = document.createElementNS(ns, 'rect');
     const x = (Math.max(t0, t) - t0) / (t1 - t0) * W;
     r.setAttribute('x', x); r.setAttribute('y', 0); r.setAttribute('width', Math.max(0.8, W / (24 * 60))); r.setAttribute('height', H);
-    r.setAttribute('fill', p.loss >= 100 ? '#ff6b6b' : p.loss > 0 ? '#ffb454' : '#46c47e');
+    const st = linkState(s, p);
+    r.setAttribute('fill', st === 'down' ? '#ff6b6b' : st === 'bad' ? '#ffb454' : st === 'blip' ? '#9bc46e' : '#46c47e');
     svg.append(r);
   }
   return svg;
@@ -1183,13 +1241,17 @@ async function startLive(id) {
   video.addEventListener('playing', () => setTimeout(() => grab(id), 2000), { once: true });
   const ms = new MediaStream();
   pc.ontrack = e => { ms.addTrack(e.track); video.srcObject = ms; };
-  pc.onconnectionstatechange = () => { if (pc.connectionState === 'failed') { err.textContent = 'stream dropped'; stopLive(id); } };
+  pc.onconnectionstatechange = () => {
+    if (pc.connectionState !== 'failed') return;
+    err.textContent = video.videoWidth ? 'stream dropped' : "couldn't connect to the stream (this browser never reached Google's video server)";
+    stopLive(id);
+  };
   streams[id] = { pc, video, sessionId: null, timer: null };
   try {
     await pc.setLocalDescription(await pc.createOffer());
     const res = await command(id, 'sdm.devices.commands.CameraLiveStream.GenerateWebRtcStream', { offerSdp: pc.localDescription.sdp });
     if (!streams[id]) { command(id, 'sdm.devices.commands.CameraLiveStream.StopWebRtcStream', { mediaSessionId: res.mediaSessionId }).catch(() => {}); return; }
-    await pc.setRemoteDescription({ type: 'answer', sdp: res.answerSdp });
+    await pc.setRemoteDescription({ type: 'answer', sdp: fixAnswer(res.answerSdp) });
     streams[id].sessionId = res.mediaSessionId;
     // Streams expire after 5 minutes unless extended.
     streams[id].timer = setInterval(async () => {
@@ -1205,6 +1267,14 @@ async function startLive(id) {
     pc.close(); delete streams[id]; showStill(id);
     err.textContent = e.message.slice(0, 200);
   }
+}
+
+// Google's answers leave each candidate's first field (its foundation) empty:
+// "a=candidate: 1 udp …". Chrome shrugs; Firefox drops the lines and then has nowhere to
+// connect. Number them.
+function fixAnswer(sdp) {
+  let n = 0;
+  return sdp.replace(/^a=candidate: /gm, () => 'a=candidate:' + (++n) + ' ');
 }
 
 function stopLive(id) {
@@ -1281,7 +1351,10 @@ async function snapOnce(id, eventId) {
     for (let i = 0; i < 30 && streams[id] && !streams[id].video.videoWidth; i++) await new Promise(r => setTimeout(r, 500));
     await new Promise(r => setTimeout(r, 1500)); // let exposure settle after the first frame
     ok = await grabUntil(id, eventId, 6);
-    if (!ok && !eventId) toast('No picture from that camera: the frame was black (is the camera switched off?).');
+    if (!ok && !eventId) {
+      const why = card && $('.err', card).textContent;
+      toast(why ? 'No picture from that camera: ' + why + '.' : 'No picture from that camera: the frame was black (is the camera switched off?).');
+    }
     if (streams[id]) streams[id].noFinalGrab = true;
   } finally {
     stopLive(id);
