@@ -35,11 +35,12 @@ type homeView struct {
 }
 
 type thermoHistory struct {
-	Samples       []Sample `json:"samples"`
-	HeatToday     int      `json:"heatTodayMin"`
-	CoolToday     int      `json:"coolTodayMin"`
-	HeatYesterday int      `json:"heatYesterdayMin"`
-	CoolYesterday int      `json:"coolYesterdayMin"`
+	Samples       []Sample  `json:"samples"`
+	HeatToday     int       `json:"heatTodayMin"`
+	CoolToday     int       `json:"coolTodayMin"`
+	HeatYesterday int       `json:"heatYesterdayMin"`
+	CoolYesterday int       `json:"coolYesterdayMin"`
+	Days          []DayHeat `json:"days,omitempty"`
 }
 
 type calendarView struct {
@@ -62,8 +63,8 @@ func (h *Home) view(hours int) homeView {
 		now := time.Now()
 		today := dateOnly(now)
 		yesterday := today.AddDate(0, 0, -1)
-		// Read from before yesterday so the first sample's state carries into the window.
-		all := h.History.Read(yesterday.Add(-6 * time.Hour))
+		// One read covers yesterday's runtime (needs a sample from before midnight) and a month of days.
+		all := h.History.Read(today.AddDate(0, 0, -32))
 		th := &thermoHistory{Samples: []Sample{}}
 		cut := now.Add(-time.Duration(hours) * time.Hour)
 		for _, s := range all {
@@ -75,6 +76,7 @@ func (h *Home) view(hours int) homeView {
 		hy, cy := Runtime(all, nil, yesterday, today)
 		th.HeatToday, th.CoolToday = int(ht.Minutes()), int(ct.Minutes())
 		th.HeatYesterday, th.CoolYesterday = int(hy.Minutes()), int(cy.Minutes())
+		th.Days = Daily(all, 30, now)
 		v.Thermostat = th
 	}
 	if h.Calendar != nil {

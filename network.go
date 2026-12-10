@@ -62,6 +62,10 @@ type NetHost struct {
 	Gateway   bool      `json:"gateway,omitempty"`
 	FirstSeen time.Time `json:"firstSeen"`
 	LastSeen  time.Time `json:"lastSeen"`
+	// Set from names.json when a scan is served. Not stored in the seen history.
+	Label  string `json:"label,omitempty"`
+	Person string `json:"person,omitempty"`
+	Home   bool   `json:"home,omitempty"`
 }
 
 func newNetwork(stateDir string) *Network {

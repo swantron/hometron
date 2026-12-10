@@ -182,7 +182,8 @@ func main() {
 	}
 
 	mediaDir := filepath.Join(*state, "events")
-	srv := &http.Server{Handler: routes(providers, events, lan, newSnapshots(mediaDir), push, home, mediaDir)}
+	names := loadNames(*state)
+	srv := &http.Server{Handler: routes(providers, events, lan, newSnapshots(mediaDir), push, home, mediaDir, names)}
 	go func() {
 		<-ctx.Done()
 		shut, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -203,9 +204,10 @@ func main() {
 	}
 }
 
-func routes(providers []Provider, events *Events, lan *Network, snaps *Snapshots, push *Push, home *Home, mediaDir string) http.Handler {
+func routes(providers []Provider, events *Events, lan *Network, snaps *Snapshots, push *Push, home *Home, mediaDir string, names *Names) http.Handler {
 	mux := http.NewServeMux()
 	home.routes(mux)
+	names.routes(mux)
 
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
 		b, _ := webFS.ReadFile("web/index.html")
@@ -384,7 +386,7 @@ func routes(providers []Provider, events *Events, lan *Network, snaps *Snapshots
 		if s.At.IsZero() {
 			s = lan.Scan(r.Context())
 		}
-		writeJSON(w, s)
+		writeJSON(w, names.Apply(s))
 	})
 
 	mux.HandleFunc("POST /api/network/scan", func(w http.ResponseWriter, r *http.Request) {
@@ -392,7 +394,7 @@ func routes(providers []Provider, events *Events, lan *Network, snaps *Snapshots
 			http.Error(w, "cross-origin request refused", http.StatusForbidden)
 			return
 		}
-		writeJSON(w, lan.Scan(r.Context()))
+		writeJSON(w, names.Apply(lan.Scan(r.Context())))
 	})
 
 	mux.HandleFunc("GET /api/events", func(w http.ResponseWriter, r *http.Request) {

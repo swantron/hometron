@@ -29,11 +29,11 @@
   :focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
   button:focus-visible, a:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
 
-  /* Phones: cameras, then the controls, then what happened.
+  /* Phones: cameras, then what just happened, then the controls.
      Desktop: cameras and the day on the left, activity fixed on the right. */
   main { display:flex; flex-direction:column; gap:16px; padding:16px; }
   main > .col { display:contents; }
-  #camsec { order:1; } #quick { order:2; } #feedsec { order:3; } #glance { order:4; }
+  #camsec { order:1; } #feedsec { order:2; } #quick { order:3; } #glance { order:4; }
   @media (min-width:1000px) {
     main { display:grid; grid-template-columns:minmax(0, 2fr) minmax(320px, 1fr); align-items:start; }
     main > .col { display:flex; flex-direction:column; gap:16px; min-width:0; }
@@ -73,6 +73,7 @@
   button.armed { background:#5a1f1f; border-color:var(--bad); color:#ffd7d7; font-weight:600; }
   #bell.na { opacity:.4; }
   button.icon { padding:6px 10px; display:inline-flex; align-items:center; justify-content:center; }
+  button.tiny { padding:2px 8px; font-size:12px; border-radius:999px; }
   .ico { fill:none; stroke:currentColor; stroke-width:2; stroke-linecap:round; stroke-linejoin:round; flex:none; display:block; }
 
   /* garage */
@@ -106,6 +107,13 @@
 
   .hist { margin-top:12px; }
   .hist svg { width:100%; height:90px; display:block; }
+  .bars { display:flex; align-items:flex-end; gap:3px; height:48px; }
+  .bars i { flex:1; min-width:2px; border-radius:2px 2px 0 0; background:var(--heat); }
+  .bars i.cool { background:var(--cool); }
+  .bars i.do { background:var(--accent); }
+  .month { margin-top:10px; }
+  .barlabs { display:flex; gap:3px; margin-top:3px; }
+  .barlabs span { flex:1; min-width:0; text-align:center; font-size:10px; color:var(--dim); overflow:hidden; }
   .hist .legend { display:flex; gap:10px; flex-wrap:wrap; font-size:11px; color:var(--dim); margin-top:4px; }
   .hist .legend i { display:inline-block; width:10px; height:3px; border-radius:2px; vertical-align:middle; margin-right:4px; }
 
@@ -224,6 +232,12 @@
   .empty { color:var(--dim); font-size:13px; padding:10px; }
 
   dialog { padding:0; border:0; background:#000; max-width:min(96vw, 1100px); border-radius:12px; }
+  dialog.sheet { background:var(--card); color:var(--text); padding:16px; border:1px solid var(--line); max-width:min(92vw, 400px); }
+  dialog.sheet .who { font-weight:600; margin-bottom:2px; }
+  dialog.sheet label { display:block; font-size:12px; color:var(--dim); margin:12px 0 4px; }
+  dialog.sheet label.check { display:flex; align-items:center; gap:8px; color:var(--text); font-size:14px; }
+  dialog.sheet input[type="text"] { width:100%; background:#12171d; color:var(--text); border:1px solid var(--line); border-radius:8px; padding:8px 10px; font:inherit; }
+  dialog.sheet .row { display:flex; gap:8px; margin-top:16px; }
   dialog::backdrop { background:rgba(0,0,0,.8); }
   dialog video, dialog img { display:block; width:100%; max-height:85vh; }
   dialog .cap { color:var(--dim); font-size:13px; padding:8px 12px; background:var(--card); display:flex; align-items:center; justify-content:space-between; gap:12px; }
@@ -261,11 +275,21 @@
   }
   #netview { padding:16px; max-width:1600px; margin:0 auto; }
   #fleetview { padding:16px; max-width:1600px; margin:0 auto; display:flex; flex-direction:column; gap:12px; }
-  #fleetview h2 { margin:8px 0 0; }
+  #fleetview h2 { margin:8px 0 0; scroll-margin-top:calc(var(--header-h) + 52px); }
+  .jumps { display:flex; gap:6px; flex-wrap:wrap; position:sticky; top:calc(var(--header-h) + 4px); z-index:4; background:var(--bg); padding:2px 0 8px; }
+  .jumps button { padding:4px 12px; font-size:12px; border-radius:999px; background:#171c22; }
   .fsum { padding:14px; display:flex; flex-wrap:wrap; gap:10px 28px; align-items:center; }
   .fsum .big { font-size:20px; font-weight:600; flex:1 1 260px; } .fsum .big.ok { color:var(--ok); } .fsum .big.bad { color:var(--bad); }
   .fsum .facts { display:flex; gap:24px; flex-wrap:wrap; font-size:13px; }
   .fsum details { flex-basis:100%; } .fsum ul { margin:6px 0 0; padding-left:18px; }
+  .burn { flex-basis:100%; }
+  .due .d, .audience .d, .presence .d { display:flex; justify-content:space-between; gap:12px; align-items:baseline; padding:8px 12px; border-top:1px solid var(--line); }
+  .due .d:first-child, .audience .d:first-child, .presence .d:first-child { border-top:0; }
+  .presence { padding:0; }
+  .presence .hd { padding:10px 12px 4px; font-size:12px; font-weight:600; letter-spacing:.06em; text-transform:uppercase; color:var(--dim); }
+  .here { color:var(--ok); font-size:12px; font-weight:600; }
+  .digest { display:flex; flex-direction:column; gap:2px; margin:-2px 0 10px; color:var(--dim); font-size:13px; }
+  .digest b { color:var(--text); font-weight:600; }
   .sugg .s { display:flex; gap:12px; padding:10px 12px; border-bottom:1px solid var(--line); font-size:13px; align-items:baseline; }
   .sugg .s:last-child { border-bottom:0; }
   .lvl { font-size:11px; font-weight:700; text-transform:uppercase; padding:2px 7px; border-radius:4px; flex:none; width:44px; text-align:center; }
@@ -313,12 +337,14 @@
   <div class="col">
   <section id="feedsec">
     <h2>Activity <span class="chips"><button data-f="key" class="on">Important</button><button data-f="all">All</button></span></h2>
+    <div id="digest" class="digest" hidden></div>
     <div class="card feed" id="feed"><div class="empty">No events yet.</div></div>
   </section>
   </div>
 </main>
 <div id="netview" hidden>
   <div id="nethealth"></div>
+  <div id="presence"></div>
   <h2>Devices on this network</h2>
   <div class="netbar">
     <div id="netsum" class="dim">Scanning…</div>
@@ -330,6 +356,23 @@
   <div class="card"><table class="net"><tbody id="netgone"></tbody></table></div>
 </div>
 <div id="fleetview" hidden></div><dialog id="lightbox"></dialog>
+<dialog id="namer" class="sheet">
+  <form id="nameform">
+    <div class="who">Name this device</div>
+    <div id="namer-found" class="dim"></div>
+    <label for="namer-name">Name</label>
+    <input id="namer-name" type="text" maxlength="40" autocomplete="off" placeholder="Joe’s phone">
+    <label for="namer-person">Whose</label>
+    <input id="namer-person" type="text" maxlength="40" list="namer-people" autocomplete="off" placeholder="Joe">
+    <datalist id="namer-people"></datalist>
+    <label class="check"><input id="namer-home" type="checkbox"> Home when this device is on the network</label>
+    <div class="row">
+      <button type="submit">Save</button>
+      <button type="button" id="namer-clear">Clear</button>
+      <button type="button" id="namer-cancel">Cancel</button>
+    </div>
+  </form>
+</dialog>
 <div id="toast"></div>
 
 <script>
@@ -533,7 +576,7 @@ function sensorlessGarageCard(g) {
     h('div', { class: 'gbar' },
       h('div', { class: 'grow' }, h('div', { class: 'name' }, g.label),
         g.problem ? h('div', { class: 'problem' }, g.door === 'unknown' && !g.online ? "Can't reach the Tailwind: " + g.problem : g.problem)
-                  : h('div', { class: 'dim' }, 'Works like the wall button')),
+                  : h('div', { class: 'dim' }, 'Tap twice')),
       cam ? h('button', { class: 'icon', title: 'New still', 'aria-label': 'New still', onclick: () => snapOnce(cam.id) }, icon('camera')) : null,
       btn));
   let armTimer;
@@ -664,7 +707,26 @@ function thermoHistory() {
       h('span', {}, h('i', { style: 'background:#e6e9ee' }), 'inside'),
       h('span', {}, h('i', { style: 'background:#ff7a59' }), 'set to · heating'),
       outInRange ? h('span', {}, h('i', { style: 'background:#8b95a3' }), 'outside') : outText ? h('span', {}, outText) : null,
-      h('span', { style: 'margin-left:auto' }, today + ' today' + (yest ? ` · yesterday ${yest}` : ''))));
+      h('span', { style: 'margin-left:auto' }, today + ' today' + (yest ? ` · yesterday ${yest}` : ''))),
+    monthBars(th.days));
+}
+function monthBars(days) {
+  if (!days?.length) return null;
+  let rows = days.slice();
+  while (rows.length && !rows[0].heatMin && !rows[0].coolMin && rows[0].outLo == null) rows.shift();
+  if (!rows.some(d => d.heatMin || d.coolMin || d.outLo != null)) return null;
+  const max = Math.max(30, ...rows.map(d => Math.max(d.heatMin || 0, d.coolMin || 0)));
+  const label = d => (d.date || '').slice(5);
+  return h('div', { class: 'month' },
+    h('div', { class: 'dim' }, 'This month, minutes of heat each day'),
+    h('div', { class: 'bars' }, rows.map(d => {
+      const heat = d.heatMin || 0, cool = d.coolMin || 0, m = Math.max(heat, cool);
+      const out = d.outLo != null ? ` · outside ${Math.round(d.outLo)}–${Math.round(d.outHi)}°` : '';
+      return h('i', { class: cool > heat ? 'cool' : '', style: `height:${Math.max(m ? 8 : 0, Math.round(100 * m / max))}%`, title: `${label(d)}: heat ${heat}m` + (cool ? `, AC ${cool}m` : '') + out });
+    })),
+    h('div', { class: 'barlabs' }, rows.filter((_, i) => i % Math.ceil(rows.length / 6) === 0 || i === rows.length - 1).length
+      ? rows.map((d, i) => h('span', {}, i % Math.ceil(rows.length / 6) === 0 ? label(d) : ''))
+      : null));
 }
 
 let nudgeTimer, pending = null;
@@ -701,13 +763,24 @@ async function setEco(t, on) {
 
 // ---------- at a glance: weather, calendar, internet, printer, chime ----------
 let homeData = null;
+let presenceScan = null;
+let peopleList = [];
 async function loadHome() {
   try {
     const r = await fetch('/api/home');
     if (!r.ok) return;
     homeData = await r.json();
   } catch { return; }
+  try {
+    const nr = await fetch('/api/network');
+    if (nr.ok) presenceScan = await nr.json();
+  } catch {}
+  try {
+    const pr = await fetch('/api/names');
+    if (pr.ok) peopleList = (await pr.json()).people || [];
+  } catch {}
   renderGlance();
+  if (location.hash === '#network') renderPresence();
   if (!pending) { const t = devices.find(d => d.kind === 'thermostat'); const old = $('.thermo'); if (t && old) old.replaceWith(thermoCard(t)); }
 }
 
@@ -717,6 +790,8 @@ function renderGlance() {
   const kids = [];
   if (d.weather) kids.push(weatherCard(d.weather));
   if (d.calendar) kids.push(calendarCard(d.calendar));
+  const who = presenceCard(presenceScan);
+  if (who) { who.classList.add('wide'); kids.unshift(who); }
   const st = statusRow(d); st.classList.add('wide'); kids.push(st);
   if (d.setup?.length) kids.push(h('div', { class: 'setup wide' }, 'Not set up yet: ' + d.setup.join(', ') + ' (see README)'));
   g.replaceChildren(...kids);
@@ -861,6 +936,9 @@ function renderNow() {
   if (out?.tempF != null) climate.push(nowChip('sun', '', Math.round(out.tempF) + '°', shortSky(out.text || 'outside'), () => jumpTo('.wx')));
   const cue = nextCue(homeData?.calendar);
   if (cue) (cue.chore ? alerts : rest).push(nowChip('calendar', cue.chore ? 'warn' : '', cue.title, cue.when, () => jumpTo('.cal')));
+  for (const p of household(presenceScan)) {
+    if (p.here) rest.push(nowChip('person', 'ok', p.name, 'home', () => { location.hash = '#network'; }));
+  }
 
   const chips = [...alerts, ...climate, ...rest];
   bar.replaceChildren(...chips);
@@ -944,7 +1022,7 @@ const durMin = (a, b) => { const m = Math.round((new Date(b) - new Date(a)) / 60
 // ---------- network health ----------
 const HOPS = [['wifi', 'Wi-Fi'], ['router', 'Router'], ['isp', 'ISP'], ['internet', 'Internet']];
 function hopClass(x) { return !x ? '' : x.loss >= 100 ? 'down' : (x.loss >= 20 || x.ms > 150) ? 'slow' : 'ok'; }
-function pathRow(now) {
+function pathRow(now, brief) {
   if (!now) return null;
   const parts = [];
   for (const [k, name] of HOPS) {
@@ -953,8 +1031,12 @@ function pathRow(now) {
     parts.push(h('span', { class: 'hop ' + hopClass(x), title: `${x.host || ''} · ${x.loss}% loss` + (x.jitter ? ` · ±${x.jitter} ms` : '') },
       name + ' ' + (x.loss >= 100 ? '✕' : Math.round(x.ms) + ' ms')));
   }
-  for (const p of now.points || []) parts.push(h('span', { class: 'hop ' + hopClass(p), title: `Mesh point ${p.host} · ${p.loss}% loss` }, p.name + ' ' + (p.loss >= 100 ? '✕' : Math.round(p.ms) + ' ms')));
-  if (now.dns !== undefined) parts.push(h('span', { class: 'hop ' + (now.dns < 0 ? 'down' : now.dns > 300 ? 'slow' : 'ok'), title: 'Name lookups through the house DNS' }, 'DNS ' + (now.dns < 0 ? '✕' : now.dns + ' ms')));
+  // The home card only needs the path out of the house. Mesh points live on Network.
+  if (!brief) for (const p of now.points || []) parts.push(h('span', { class: 'hop ' + hopClass(p), title: `Mesh point ${p.host} · ${p.loss}% loss` }, p.name + ' ' + (p.loss >= 100 ? '✕' : Math.round(p.ms) + ' ms')));
+  if (now.dns !== undefined) {
+    if (parts.length) parts.push(h('span', { class: 'arr' }, '→'));
+    parts.push(h('span', { class: 'hop ' + (now.dns < 0 ? 'down' : now.dns > 300 ? 'slow' : 'ok'), title: 'Name lookups through the house DNS' }, 'DNS ' + (now.dns < 0 ? '✕' : now.dns + ' ms')));
+  }
   return h('div', { class: 'path' }, parts);
 }
 const pct = v => v >= 99.995 ? '100%' : v.toFixed(v >= 99.9 ? 2 : 1) + '%';
@@ -968,7 +1050,7 @@ function networkCard(n, net) {
     h('div', { class: 'k' }, 'Network',
       h('span', {}, h('button', { onclick: speedTest, title: 'Measure download and upload from this device (about 35 MB)' }, 'Speed test'), ' ', h('a', { href: '#network' }, 'Details →'))),
     h('div', { class: 'v ' + (ok ? 'ok' : 'bad') }, words),
-    pathRow(n?.now),
+    pathRow(n?.now, true),
     h('div', { class: 'dim', style: 'margin-top:6px' }, [
       rep ? `${pct(rep.up30)} up` + (rep.outages30 ? ` · ${rep.outages30} outage${rep.outages30 > 1 ? 's' : ''} (${rep.downMin30}m)` : '') + (new Date(rep.since) > Date.now() - 30 * 864e5 ? ` since ${new Date(rep.since).toLocaleDateString([], { month: 'short', day: 'numeric' })}` : ' in 30 days') : '',
       speedLine(net?.speeds?.[0]) || 'no speed test yet',
@@ -1061,8 +1143,9 @@ function renderHealth({ net: n, internet: net }) {
       weak ? h('div', { class: 'dim', style: 'margin-top:6px' }, 'Weak link: fine for watching the network, which is why speed tests run on your device instead.') : null));
   }
   const recent = events.filter(e => e.kind === 'network' || e.kind === 'internet').slice(0, 8);
-  if (recent.length) cards.push(h('div', { class: 'card' }, h('h3', {}, 'Recent changes'), ...recent.map(e => h('div', { class: 'out' },
-    h('div', {}, e.device), h('div', { class: 'dim' }, ago(e.time))))));
+  if (recent.length) cards.push(h('div', { class: 'card' }, h('details', { class: 'more', style: 'margin-top:0' },
+    h('summary', {}, 'Recent changes · ' + recent.length),
+    ...recent.map(e => h('div', { class: 'out' }, h('div', {}, e.device), h('div', { class: 'dim' }, ago(e.time)))))));
   const mesh = n?.routers?.length ? h('div', {},
     h('h2', {}, 'Wi-Fi mesh'),
     h('div', { class: 'meshgrid' }, n.routers.map(r => h('div', { class: 'card' }, unitBlock(r, n.samples || []))))) : null;
@@ -1275,7 +1358,10 @@ function showStill(id) {
     kids.push(still.video
       ? h('video', { src: still.src, muted: true, autoplay: true, loop: true, playsinline: true })
       : h('img', { src: still.src, alt: '' }));
-    kids.push(h('span', { class: 'badge' }, ago(still.time)));
+    // The caption already says when something last happened. The corner time is only
+    // worth showing when the picture itself is older than that.
+    const stillOld = !last || new Date(last.time) - new Date(still.time) > 15 * 60 * 1000;
+    if (stillOld) kids.push(h('span', { class: 'badge', title: 'When this picture was taken' }, ago(still.time)));
   }
   kids.push(h('div', { class: 'play' }, icon('play', 24)));
   if (!still) kids.push(h('div', { class: 'vhint' }, 'Tap for live view'));
@@ -1537,7 +1623,108 @@ function feedWhen(t) {
   return h('div', { class: 'when', title: rel }, abs);
 }
 
+function feedThumb(evs) {
+  const pictured = evs.find(e => e.media);
+  if (!pictured) {
+    const lead = evs.reduce((a, b) => (KIND_RANK[a.kind] ?? 9) <= (KIND_RANK[b.kind] ?? 9) ? a : b);
+    return h('div', { class: 'thumb icon' }, icon(ICON[lead.kind] || 'dot', 18));
+  }
+  const isVid = pictured.media.endsWith('.mp4');
+  const clips = evs.filter(e => e.media).length;
+  return h('div', { class: 'thumb media', title: clips > 1 ? clips + ' pictures' : '', onclick: () => openMedia(pictured) },
+    isVid ? h('video', { src: '/media/' + pictured.media + '#t=0.5', muted: true, playsinline: true, preload: 'metadata', class: 'thumb' })
+          : h('img', { src: '/media/' + pictured.media, loading: 'lazy', alt: '', class: 'thumb' }),
+    isVid ? h('span', { class: 'tag' }, icon('play', 10)) : null,
+    clips > 1 ? h('span', { class: 'tag', style: 'left:4px;right:auto' }, String(clips)) : null);
+}
+
+// People walking past a camera all afternoon are one row. The last few hours stay
+// as themselves, and a doorbell ring always does. The stored events stay separate.
+const QUIET_AFTER = 3 * 3600e3;
+function routineGroup(g) {
+  return !!g.place && g.events.every(e => MEDIA_KINDS.has(e.kind) && e.kind !== 'chime');
+}
+function presentFeed(groups) {
+  const cutoff = Date.now() - QUIET_AFTER;
+  const items = [];
+  const buckets = new Map();
+  for (const g of groups) {
+    const t = new Date(g.events[0].time).getTime();
+    if (routineGroup(g) && t < cutoff) {
+      const key = dayOf(g.events[0].time) + '\n' + g.place;
+      const b = buckets.get(key) || { t, groups: [] };
+      b.groups.push(g);
+      if (t > b.t) b.t = t;
+      buckets.set(key, b);
+    } else items.push({ t, groups: [g] });
+  }
+  for (const b of buckets.values()) {
+    const n = b.groups.reduce((s, g) => s + g.events.reduce((n, e) => n + (e.count || 1), 0), 0);
+    if (n < 2) items.push({ t: b.t, groups: b.groups });
+    else items.push({ t: b.t, quiet: b });
+  }
+  items.sort((a, b) => b.t - a.t);
+  return items;
+}
+function quietDetail(b) {
+  const evs = b.groups.flatMap(g => g.events);
+  const n = evs.reduce((s, e) => s + (e.count || 1), 0);
+  const kind = evs.some(e => e.kind === 'person') ? 'Person' : label(evs[0]);
+  const oldest = evs[evs.length - 1];
+  return `${kind} ×${n} · ${clock(oldest.time)}–${clock(evs[0].time)}`;
+}
+
+function todayPlaces() {
+  const start = new Date(); start.setHours(0, 0, 0, 0);
+  const by = new Map();
+  for (const e of events) {
+    if (e.kind !== 'person' && e.kind !== 'chime') continue;
+    if (new Date(e.time) < start) continue;
+    const p = e.kind === 'chime' ? 'Doorbell' : placeOf(e.device);
+    by.set(p, (by.get(p) || 0) + (e.count || 1));
+  }
+  return [...by.entries()].map(([place, n]) => ({ place, n })).sort((a, b) => b.n - a.n);
+}
+function weekLaundry() {
+  const start = new Date(); start.setHours(0, 0, 0, 0); start.setDate(start.getDate() - 6);
+  const days = [];
+  for (let i = 0; i < 7; i++) {
+    const d = new Date(start); d.setDate(start.getDate() + i);
+    days.push({ key: d.toDateString(), washer: 0, dryer: 0 });
+  }
+  const idx = new Map(days.map((d, i) => [d.key, i]));
+  for (const e of events) {
+    if (e.kind !== 'done') continue;
+    const i = idx.get(new Date(e.time).toDateString());
+    if (i == null) continue;
+    if (/dry/i.test(e.device)) days[i].dryer++;
+    else days[i].washer++;
+  }
+  const washer = days.reduce((a, d) => a + d.washer, 0);
+  const dryer = days.reduce((a, d) => a + d.dryer, 0);
+  if (!washer && !dryer) return null;
+  return { days, washer, dryer };
+}
+function renderDigest() {
+  const el = $('#digest');
+  if (!el) return;
+  const places = todayPlaces();
+  const laundry = weekLaundry();
+  const kids = [];
+  if (places.length) kids.push(h('div', {}, h('b', {}, 'Today '), places.map(p => p.place + ' ' + p.n).join(' · ')));
+  if (laundry) {
+    const max = Math.max(1, ...laundry.days.map(d => d.washer + d.dryer));
+    kids.push(h('div', {},
+      h('b', {}, 'Laundry '),
+      `washer ${laundry.washer} · dryer ${laundry.dryer} this week`,
+      h('div', { class: 'bars', style: 'height:22px;margin-top:4px' }, laundry.days.map(d =>
+        h('i', { class: 'do', style: `height:${Math.round(100 * (d.washer + d.dryer) / max)}%`, title: `${d.washer} washer · ${d.dryer} dryer` })))));
+  }
+  el.replaceChildren(...kids);
+  el.hidden = kids.length === 0;
+}
 function renderFeed() {
+  renderDigest();
   const feed = $('#feed');
   const shown = events.filter(e => filter === 'all' || important(e));
   if (!shown.length) {
@@ -1547,25 +1734,26 @@ function renderFeed() {
   }
   const rows = []; let day = null;
   const at = feed.scrollTop;
-  for (const group of groupFeed(shown)) {
-    const evs = group.events;
-    const lead = evs.reduce((a, b) => (KIND_RANK[a.kind] ?? 9) <= (KIND_RANK[b.kind] ?? 9) ? a : b);
-    const pictured = evs.find(e => e.media) || lead;
-    const devices = [...new Set(evs.map(e => e.device))];
-    const d = dayOf(evs[0].time);
+  for (const item of presentFeed(groupFeed(shown))) {
+    const d = dayOf(item.t);
     if (d !== day) { rows.push(h('div', { class: 'day' }, d)); day = d; }
-    let thumb;
-    if (pictured.media) {
-      const isVid = pictured.media.endsWith('.mp4');
-      const clips = evs.filter(e => e.media).length;
-      thumb = h('div', { class: 'thumb media', onclick: () => openMedia(pictured) },
-        isVid ? h('video', { src: '/media/' + pictured.media + '#t=0.5', muted: true, playsinline: true, preload: 'metadata', class: 'thumb' })
-              : h('img', { src: '/media/' + pictured.media, loading: 'lazy', alt: '', class: 'thumb' }),
-        isVid ? h('span', { class: 'tag' }, icon('play', 10)) : null,
-        clips > 1 ? h('span', { class: 'tag', style: 'left:4px;right:auto' }, String(clips)) : null);
-    } else thumb = h('div', { class: 'thumb icon' }, icon(ICON[lead.kind] || 'dot', 18));
+    if (item.quiet) {
+      const evs = item.quiet.groups.flatMap(g => g.events);
+      const names = [...new Set(evs.map(e => e.device))];
+      const who = names.length > 1 ? placeOf(names[0]) : names[0];
+      rows.push(h('div', { class: 'ev' },
+        feedThumb(evs),
+        h('div', { class: 'grow' },
+          h('div', { class: 'who' }, who),
+          h('div', { class: 'kind person' }, quietDetail(item.quiet))),
+        feedWhen(evs[0].time)));
+      continue;
+    }
+    const evs = item.groups.flatMap(g => g.events);
+    const lead = evs.reduce((a, b) => (KIND_RANK[a.kind] ?? 9) <= (KIND_RANK[b.kind] ?? 9) ? a : b);
+    const devices = [...new Set(evs.map(e => e.device))];
     rows.push(h('div', { class: 'ev' },
-      thumb,
+      feedThumb(evs),
       h('div', { class: 'grow' },
         h('div', { class: 'who' }, devices.length > 1 ? placeOf(devices[0]) : devices[0]),
         h('div', { class: 'kind ' + lead.kind }, feedDetail(evs, lead))),
@@ -1691,7 +1879,7 @@ async function loadNetwork(rescan) {
   $('#rescan').disabled = false;
 }
 
-function hostTitle(x) {
+function discovered(x) {
   const name = (x.name || '').replace(/\.local$/i, '');
   const who = x.private ? 'Private MAC' : (x.vendor || 'Unknown maker');
   const hex = /^[0-9a-f]{12,}$/i.test(name);
@@ -1700,18 +1888,61 @@ function hostTitle(x) {
   if (serial) return { title: who, sub: name };
   return { title: name, sub: who };
 }
+function hostTitle(x) {
+  const raw = discovered(x);
+  if (x.label) return { title: x.label, sub: [x.person, raw.title].filter(Boolean).join(' · ') };
+  if (x.person) return { title: raw.title, sub: [x.person, raw.sub].filter(Boolean).join(' · ') };
+  return raw;
+}
+function household(scan) {
+  if (!scan) return [];
+  const people = new Map();
+  const look = (list, here) => {
+    for (const hst of list || []) {
+      if (!hst.home) continue;
+      const who = hst.person || hst.label;
+      if (!who) continue;
+      let p = people.get(who);
+      if (!p) { p = { name: who, here: false, devices: [] }; people.set(who, p); }
+      if (here) p.here = true;
+      const title = hst.label || discovered(hst).title;
+      if (!p.devices.includes(title)) p.devices.push(title);
+    }
+  };
+  look(scan.hosts, true);
+  look(scan.gone, false);
+  return [...people.values()].sort((a, b) => (a.here === b.here ? a.name.localeCompare(b.name) : a.here ? -1 : 1));
+}
+function presenceCard(scan) {
+  const people = household(scan);
+  if (!people.length) return null;
+  return h('div', { class: 'card presence' },
+    h('div', { class: 'hd' }, "Who's home"),
+    ...people.map(p => h('div', { class: 'd' },
+      h('div', {}, h('b', {}, p.name), p.devices.length ? h('div', { class: 'dim' }, p.devices.join(', ')) : null),
+      h('span', { class: p.here ? 'here' : 'dim' }, p.here ? 'home' : 'away'))));
+}
+function renderPresence() {
+  const box = $('#presence');
+  if (!box) return;
+  const scan = presenceScan || lastScan;
+  const card = presenceCard(scan);
+  box.replaceChildren(card || h('div', { class: 'dim', style: 'margin-bottom:12px' }, 'Name a phone or laptop to see who’s home. Tap Name on its row.'));
+}
 function hostRow(x, gone) {
   const routerish = !x.gateway && !x.self && ROUTERISH.test(x.vendor || '');
   const { title, sub } = hostTitle(x);
   const seen = gone ? 'last ' + ago(x.lastSeen) : 'since ' + new Date(x.firstSeen).toLocaleDateString([], { month: 'short', day: 'numeric' });
   return h('tr', {},
     h('td', {},
-      h('div', {}, title,
-        x.tailwind ? h('span', { class: 'tag tw' }, 'TAILWIND') : null,
-        x.gateway ? h('span', { class: 'tag rt' }, 'gateway') : null,
-        routerish ? h('span', { class: 'tag rt' }, 'router?') : null,
-        x.self ? h('span', { class: 'tag' }, 'this server') : null,
-        x.web && !x.tailwind ? h('span', { class: 'tag' }, 'web') : null),
+      h('div', { style: 'display:flex;align-items:flex-start;justify-content:space-between;gap:8px' },
+        h('div', {}, title,
+          x.tailwind ? h('span', { class: 'tag tw' }, 'TAILWIND') : null,
+          x.gateway ? h('span', { class: 'tag rt' }, 'gateway') : null,
+          routerish ? h('span', { class: 'tag rt' }, 'router?') : null,
+          x.self ? h('span', { class: 'tag' }, 'this server') : null,
+          x.web && !x.tailwind ? h('span', { class: 'tag' }, 'web') : null),
+        h('button', { type: 'button', class: 'tiny', onclick: () => openNamer(x) }, x.label || x.person ? 'Rename' : 'Name')),
       sub ? h('div', { class: 'dim' }, sub) : null),
     h('td', { class: 'mono' }, x.web ? h('a', { href: 'http://' + x.ip + '/', target: '_blank', rel: 'noopener', style: 'color:inherit' }, x.ip) : x.ip),
     h('td', { class: 'mono mac' }, x.mac),
@@ -1721,6 +1952,8 @@ function hostRow(x, gone) {
 let lastScan = null;
 function renderNetwork(s) {
   lastScan = s;
+  presenceScan = s;
+  renderPresence();
   if (s.error) { $('#netsum').textContent = 'Scan failed: ' + s.error; return; }
   const gw = s.hosts.find(x => x.gateway);
   $('#netsum').textContent = [`${s.hosts.length} devices on ${s.address} (${s.interface})`, `gateway ${s.gateway}` + (gw && gw.vendor ? ' · ' + gw.vendor : ''), `scanned ${ago(s.at)} in ${s.took}`].join(' · ');
@@ -1743,6 +1976,46 @@ function renderNetwork(s) {
   $('#netgone').replaceChildren(...(gone.length ? gone.map(x => hostRow(x, true)) : [h('tr', {}, h('td', { class: 'dim' }, 'Nothing has dropped off.'))]));
 }
 $('#rescan').addEventListener('click', () => loadNetwork(true));
+
+let homeTouched = false;
+function openNamer(x) {
+  const dlg = $('#namer');
+  $('#namer-found').textContent = [x.vendor, x.ip, x.mac].filter(Boolean).join(' · ');
+  $('#namer-name').value = x.label || '';
+  $('#namer-person').value = x.person || '';
+  $('#namer-home').checked = !!x.home;
+  homeTouched = !!(x.person || x.home);
+  $('#namer-people').replaceChildren(...peopleList.map(p => h('option', { value: p })));
+  dlg.dataset.mac = x.mac;
+  dlg.showModal();
+  $('#namer-name').focus();
+}
+$('#namer-home').addEventListener('change', () => { homeTouched = true; });
+$('#namer-person').addEventListener('input', () => {
+  if (!homeTouched && $('#namer-person').value.trim()) $('#namer-home').checked = true;
+});
+$('#namer-cancel').addEventListener('click', () => $('#namer').close());
+$('#namer').addEventListener('click', e => { if (e.target === $('#namer')) $('#namer').close(); });
+async function saveName(body) {
+  const book = await postJSON('/api/names', body);
+  peopleList = book.people || [];
+  await loadNetwork(false);
+  renderGlance();
+}
+$('#nameform').addEventListener('submit', async e => {
+  e.preventDefault();
+  const dlg = $('#namer');
+  try {
+    await saveName({ mac: dlg.dataset.mac, name: $('#namer-name').value, person: $('#namer-person').value, home: $('#namer-home').checked });
+    dlg.close();
+  } catch (err) { toast(err.message); }
+});
+$('#namer-clear').addEventListener('click', async () => {
+  try {
+    await saveName({ mac: $('#namer').dataset.mac, name: '', person: '', home: false });
+    $('#namer').close();
+  } catch (err) { toast(err.message); }
+});
 // One camera at a time: each needs its own stream, and Google rate-limits stream starts.
 $('#snapall').addEventListener('click', async e => {
   const b = e.currentTarget; b.disabled = true;
@@ -1761,6 +2034,68 @@ async function loadFleet() {
 const usd = v => '$' + (v >= 100 ? Math.round(v) : v.toFixed(v % 1 ? 2 : 0));
 const daysTo = d => Math.round((new Date(d + 'T12:00:00') - Date.now()) / 864e5);
 
+function suggLine(list) {
+  const n = lvl => list.filter(s => s.level === lvl).length;
+  const bits = [];
+  const remove = n('fix') + n('kill');
+  if (remove) bits.push(remove + ' to remove');
+  if (n('trim')) bits.push(n('trim') + ' to shrink');
+  if (n('check')) bits.push(n('check') + ' to check');
+  return bits.join(' · ');
+}
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+function burnBlock(inv, fixed, ws) {
+  const invoices = [...(inv.doInvoices || [])].sort((a, b) => String(a.period).localeCompare(String(b.period)));
+  const bars = invoices.map(i => {
+    const m = +String(i.period).split('-')[1];
+    return { label: MONTHS[m - 1] || i.period, usd: i.usd, title: i.period + ' · ' + usd(i.usd) };
+  });
+  if (inv.doMonthToDate != null) bars.push({ label: 'now', usd: inv.doMonthToDate, title: 'This month so far · ' + usd(inv.doMonthToDate) });
+  if (!bars.length) return null;
+  const max = Math.max(1, ...bars.map(b => b.usd));
+  const extra = [fixed ? `subscriptions ${usd(fixed)}` : null, ws ? `Workspace ${usd(ws)}` : null].filter(Boolean);
+  return h('div', { class: 'burn' },
+    h('div', { class: 'dim' }, 'DigitalOcean' + (extra.length ? ' · plus ' + extra.join(' · ') + ' a month' : '')),
+    h('div', { class: 'bars', style: 'height:64px' }, bars.map(b => h('i', { class: 'do', style: `height:${Math.max(8, Math.round(100 * b.usd / max))}%`, title: b.title }))),
+    h('div', { class: 'barlabs' }, bars.map(b => h('span', {}, b.label))));
+}
+function comingUp(f) {
+  const items = [];
+  for (const d of f.domains || []) {
+    if (!d.expires) continue;
+    const left = daysTo(d.expires);
+    if (left < 120) items.push({ sort: left, text: d.name + ' renews', sub: d.expires });
+  }
+  for (const s of f.sites || []) {
+    if (s.certDays != null && s.certDays < 45) items.push({ sort: s.certDays, text: s.name + ' certificate', sub: s.certDays + ' days' });
+  }
+  for (const u of f.inventory?.workspace?.users || []) {
+    if (u.suspended) continue;
+    if (u.lastLogin) {
+      const idle = -daysTo(u.lastLogin);
+      if (idle > 45) items.push({ sort: idle, text: u.name || u.email, sub: 'last signed in ' + u.lastLogin });
+    } else items.push({ sort: 400, text: u.name || u.email, sub: 'has never signed in' });
+  }
+  items.sort((a, b) => a.sort - b.sort);
+  return items;
+}
+function audienceCard(traffic) {
+  const rows = [];
+  for (const t of traffic || []) {
+    const series = t.series || [];
+    const human = series.filter(s => s.human);
+    const machines = series.filter(s => !s.human);
+    if (!human.length && !machines.length) continue;
+    rows.push({ site: t.site, human, machines, score: human.reduce((a, s) => a + (s.total || 0), 0) });
+  }
+  if (!rows.length) return null;
+  rows.sort((a, b) => b.score - a.score || a.site.localeCompare(b.site));
+  return h('div', { class: 'card audience', style: 'margin-bottom:10px' },
+    h('div', { class: 'd' }, h('div', { class: 'dim' }, 'People'), h('div', { class: 'dim' }, 'Machines')),
+    ...rows.map(r => h('div', { class: 'd' },
+      h('div', {}, h('b', {}, r.site), h('div', { class: 'dim' }, r.human.length ? r.human.map(s => s.text).join(' · ') : 'no people counted')),
+      h('div', { class: 'dim', style: 'text-align:right' }, r.machines.map(s => s.text).join(' · ')))));
+}
 function renderFleet() {
   const f = fleetData, root = $('#fleetview');
   if (!f) return;
@@ -1783,20 +2118,33 @@ function renderFleet() {
       fact('Monthly', [doText, fixed ? `subscriptions ${usd(fixed)}` : null, inv.workspace?.usd ? `Workspace ${usd(inv.workspace.usd)}` : null, 'Google Cloud: no billing export'].filter(Boolean).join(' · ')),
       inv.doMonthToDate != null ? fact('DO this month', usd(inv.doMonthToDate) + ' so far') : null,
       fact("Inventory", fresh ? `${res.filter(r => !r.infra).length} things · ${ago(inv.at)}` : 'taking inventory…',
-        h('button', { title: 'Take inventory again now', onclick: async e => { e.target.disabled = true; await postJSON('/api/fleet/refresh', {}); toastOK('Taking inventory: takes a minute.'); setTimeout(loadFleet, 60000); } }, 'Refresh'))),
+        h('button', { title: 'Take inventory again now', onclick: async e => { e.target.disabled = true; await postJSON('/api/fleet/refresh', {}); toastOK('Taking inventory: takes a minute.'); setTimeout(loadFleet, 60000); } }, 'Refresh')),
+      sugg.length ? fact('To deal with', suggLine(sugg)) : null),
+    burnBlock(inv, fixed, inv.workspace?.usd),
     f.missing?.length ? h('div', { class: 'dim', style: 'color:var(--warn)' }, 'Not connected: ' + f.missing.join(', ')) : null,
     inv.errors?.length ? h('details', { class: 'dim' }, h('summary', {}, `${inv.errors.length} thing(s) couldn’t be read`), h('ul', {}, inv.errors.map(e => h('li', {}, e)))) : null));
+
+  const due = comingUp(f);
+  if (due.length) kids.push(h('h2', {}, 'Coming up'), h('div', { class: 'card due' }, due.slice(0, 8).map(it =>
+    h('div', { class: 'd' }, h('div', {}, it.text), h('div', { class: 'dim' }, it.sub)))));
+
+  const sections = [];
+  if (sugg.length) sections.push(['fleet-look', 'Worth a look']);
+  sections.push(['fleet-sites', 'Sites']);
+  if ((inv.traffic || []).length) sections.push(['fleet-traffic', 'Traffic']);
+  sections.push(['fleet-domains', 'Domains'], ['fleet-inventory', 'Inventory']);
+  kids.push(h('div', { class: 'jumps' }, sections.map(([id, name]) => h('button', { type: 'button', onclick: () => document.getElementById(id)?.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'start' }) }, name))));
 
   // Suggestions
   if (sugg.length) {
     const order = { fix: 0, kill: 1, trim: 2, check: 3 };
-    kids.push(h('h2', {}, 'Worth a look'), h('div', { class: 'card sugg' },
+    kids.push(h('h2', { id: 'fleet-look' }, 'Worth a look'), h('div', { class: 'card sugg' },
       [...sugg].sort((a, b) => order[a.level] - order[b.level]).map(s => h('div', { class: 's' },
         h('span', { class: 'lvl ' + s.level }, s.level), h('div', {}, h('div', {}, s.text), s.why ? h('div', { class: 'dim' }, s.why) : null)))));
   }
 
   // Sites
-  kids.push(h('h2', {}, 'Sites ', h('span', { class: 'dim', style: 'text-transform:none;letter-spacing:0' }, 'checked every minute from home')),
+  kids.push(h('h2', { id: 'fleet-sites' }, 'Sites ', h('span', { class: 'dim', style: 'text-transform:none;letter-spacing:0' }, 'checked every minute from home')),
     h('div', { class: 'card' }, h('table', { class: 'net fleet' },
       h('thead', {}, h('tr', {}, ['Site', 'Last 24 hours', 'Up 24h / 7d', 'Speed', 'Runs on', 'Cert'].map(t => h('th', {}, t)))),
       h('tbody', {}, sites.map(s => h('tr', { class: s.up ? '' : 'down' },
@@ -1823,15 +2171,17 @@ function renderFleet() {
         h('td', {}, s.text),
         trendCell(s.daily))));
     }
-    kids.push(h('h2', {}, 'Traffic ', h('span', { class: 'dim', style: 'text-transform:none;letter-spacing:0' }, 'last 30 days, from what each platform already counts')),
-      h('div', { class: 'card' }, h('table', { class: 'net traffic' },
+    const heard = audienceCard(traffic);
+    kids.push(h('h2', { id: 'fleet-traffic' }, 'Traffic ', h('span', { class: 'dim', style: 'text-transform:none;letter-spacing:0' }, 'last 30 days, from what each platform already counts')));
+    if (heard) kids.push(heard);
+    kids.push(h('div', { class: 'card' }, h('table', { class: 'net traffic' },
         h('thead', {}, h('tr', {}, ['Site', 'What', 'Each day', 'Last 30 days', 'This week'].map(t => h('th', {}, t)))),
         h('tbody', {}, rows)),
         inv.trafficNotes?.length ? h('div', { class: 'dim', style: 'padding:8px 12px;border-top:1px solid var(--line)' }, inv.trafficNotes.join(' · ')) : null));
   }
 
   // Domains
-  kids.push(h('h2', {}, 'Domains'), h('div', { class: 'card' }, h('table', { class: 'net' },
+  kids.push(h('h2', { id: 'fleet-domains' }, 'Domains'), h('div', { class: 'card' }, h('table', { class: 'net' },
     h('thead', {}, h('tr', {}, ['Domain', 'Website', 'DNS', 'Email', 'Renews'].map(t => h('th', {}, t)))),
     h('tbody', {}, (f.domains || []).map(d => {
       const left = d.expires ? daysTo(d.expires) : null;
@@ -1847,7 +2197,7 @@ function renderFleet() {
   const groups = {};
   for (const r of res) (groups[r.provider + (r.project ? ' · ' + r.project : '')] ||= []).push(r);
   const projects = Object.fromEntries((inv.projects || []).map(p => [p.id, p]));
-  kids.push(h('h2', {}, 'Inventory ', h('label', { class: 'dim', style: 'text-transform:none;letter-spacing:0;margin-left:8px' },
+  kids.push(h('h2', { id: 'fleet-inventory' }, 'Inventory ', h('label', { class: 'dim', style: 'text-transform:none;letter-spacing:0;margin-left:8px' },
     h('input', { type: 'checkbox', checked: showInfra, onchange: e => { showInfra = e.target.checked; renderFleet(); } }), ' show platform leftovers')));
   const cards = [];
   for (const [name, rs] of Object.entries(groups)) {

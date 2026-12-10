@@ -117,15 +117,15 @@ func same(a, b Sample) bool {
 }
 
 // Read returns samples since t, oldest first. The file grows ~30 KB a day, so only the
-// tail is read: a week of samples fits easily in the last 2 MB.
+// tail is read: two months of samples fit in the last 4 MB.
 func (h *History) Read(since time.Time) []Sample {
 	f, err := os.Open(h.path)
 	if err != nil {
 		return nil
 	}
 	defer f.Close()
-	if st, err := f.Stat(); err == nil && st.Size() > 2<<20 {
-		f.Seek(st.Size()-2<<20, io.SeekStart)
+	if st, err := f.Stat(); err == nil && st.Size() > 4<<20 {
+		f.Seek(st.Size()-4<<20, io.SeekStart)
 	}
 	var out []Sample
 	sc := bufio.NewScanner(f)
@@ -177,6 +177,53 @@ func Runtime(samples []Sample, before *Sample, from, to time.Time) (heat, cool t
 	}
 	add(to)
 	return heat, cool
+}
+
+// DayHeat is one local day of furnace/AC runtime, plus the outdoor range when weather rode along.
+type DayHeat struct {
+	Date    string   `json:"date"`
+	HeatMin int      `json:"heatMin"`
+	CoolMin int      `json:"coolMin"`
+	OutLo   *float64 `json:"outLo,omitempty"`
+	OutHi   *float64 `json:"outHi,omitempty"`
+}
+
+// Daily rolls samples into the last days local midnights, ending today. Oldest first.
+func Daily(samples []Sample, days int, now time.Time) []DayHeat {
+	if days < 1 {
+		return nil
+	}
+	start := dateOnly(now).AddDate(0, 0, -(days - 1))
+	out := make([]DayHeat, days)
+	for i := 0; i < days; i++ {
+		day := start.AddDate(0, 0, i)
+		next := day.AddDate(0, 0, 1)
+		end := next
+		if now.Before(next) {
+			end = now
+		}
+		heat, cool := Runtime(samples, nil, day, end)
+		d := DayHeat{Date: day.Format("2006-01-02"), HeatMin: int(heat.Minutes()), CoolMin: int(cool.Minutes())}
+		var lo, hi float64
+		seen := false
+		for _, s := range samples {
+			if s.OutF == nil || s.T.Before(day) || !s.T.Before(next) {
+				continue
+			}
+			if !seen || *s.OutF < lo {
+				lo = *s.OutF
+			}
+			if !seen || *s.OutF > hi {
+				hi = *s.OutF
+			}
+			seen = true
+		}
+		if seen {
+			d.OutLo, d.OutHi = &lo, &hi
+		}
+		out[i] = d
+	}
+	return out
 }
 
 // isTraitUpdate reports whether a Pub/Sub payload carries trait changes (thermostat

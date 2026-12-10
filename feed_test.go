@@ -171,7 +171,7 @@ func TestSnapshotRoute(t *testing.T) {
 	dir := t.TempDir()
 	snaps := newSnapshots(dir)
 	pu, _ := loadPush(dir)
-	h := routes([]Provider{fakeProvider{}}, newTestEvents(t), newNetwork(dir), snaps, pu, nil, dir)
+	h := routes([]Provider{fakeProvider{}}, newTestEvents(t), newNetwork(dir), snaps, pu, nil, dir, loadNames(dir))
 	jpeg := append([]byte{0xFF, 0xD8, 0xFF, 0xE0}, make([]byte, 100)...)
 
 	post := func(id, ctype, origin string, body []byte) int {
