@@ -30,15 +30,16 @@
   button:focus-visible, a:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
 
   /* Phones: cameras, then what just happened, then the controls.
-     Desktop: cameras and the day on the left, activity fixed on the right. */
+     Desktop: cameras, then the controls you touch, with activity in a narrow column. */
   main { display:flex; flex-direction:column; gap:16px; padding:16px; }
   main > .col { display:contents; }
   #camsec { order:1; } #feedsec { order:2; } #quick { order:3; } #glance { order:4; }
   @media (min-width:1000px) {
-    main { display:grid; grid-template-columns:minmax(0, 2fr) minmax(320px, 1fr); align-items:start; }
+    main { display:grid; grid-template-columns:minmax(0, 1fr) minmax(340px, 400px); align-items:start; }
     main > .col { display:flex; flex-direction:column; gap:16px; min-width:0; }
     #camsec, #quick, #glance, #feedsec { order:0; }
-    #glance { grid-template-columns:1fr 1fr; align-items:start; }
+    #glance { grid-template-columns:1fr 1fr; align-items:stretch; }
+    #glance > .card:not(.wide) { height:100%; }
     #glance > .wide { grid-column:1 / -1; }
     /* Activity gets the whole right column and stays in view while the left side scrolls. */
     #quick { grid-template-columns:1fr 1fr; grid-auto-flow:dense; align-items:start; }
@@ -112,6 +113,8 @@
   .bars i.cool { background:var(--cool); }
   .bars i.do { background:var(--accent); }
   .month { margin-top:10px; }
+  .heatmonth { padding:12px 14px 14px; }
+  .heatmonth .month { margin-top:0; }
   .barlabs { display:flex; gap:3px; margin-top:3px; }
   .barlabs span { flex:1; min-width:0; text-align:center; font-size:10px; color:var(--dim); overflow:hidden; }
   .hist .legend { display:flex; gap:10px; flex-wrap:wrap; font-size:11px; color:var(--dim); margin-top:4px; }
@@ -246,7 +249,7 @@
   nav a { color:var(--dim); text-decoration:none; padding:4px 10px; border-radius:999px; font-size:13px; font-weight:600; display:inline-flex; align-items:center; gap:6px; }
   nav a.on { color:var(--text); background:#26303b; }
   nav a .ico { color:currentColor; }
-  /* Right now: the house in one row. Stays under the title, so a glance still works after you scroll. */
+  /* Right now: only what needs you. The temperature and the forecast live on their cards. */
   .nowbar { display:flex; gap:8px; padding:0 16px 12px; overflow-x:auto; scrollbar-width:none; }
   .nowbar::-webkit-scrollbar { display:none; }
   .nowbar .chip { flex:none; display:inline-flex; align-items:center; gap:8px; background:#171c22; color:var(--text); border:1px solid var(--line); border-radius:999px; padding:7px 12px 7px 10px; font-size:13px; line-height:1.2; }
@@ -288,7 +291,7 @@
   .presence { padding:0; }
   .presence .hd { padding:10px 12px 4px; font-size:12px; font-weight:600; letter-spacing:.06em; text-transform:uppercase; color:var(--dim); }
   .here { color:var(--ok); font-size:12px; font-weight:600; }
-  .digest { display:flex; flex-direction:column; gap:2px; margin:-2px 0 10px; color:var(--dim); font-size:13px; }
+  .digest { margin:-4px 0 8px; color:var(--dim); font-size:13px; }
   .digest b { color:var(--text); font-weight:600; }
   .sugg .s { display:flex; gap:12px; padding:10px 12px; border-bottom:1px solid var(--line); font-size:13px; align-items:baseline; }
   .sugg .s:last-child { border-bottom:0; }
@@ -331,8 +334,8 @@
 <main>
   <div class="col">
   <section id="camsec"><h2>Cameras <span class="chips"><button id="snapall" title="Grab a fresh still from every camera">Refresh stills</button></span></h2><div class="cams" id="cams"></div></section>
-  <section id="glance"></section>
   <section id="quick"></section>
+  <section id="glance"></section>
   </div>
   <div class="col">
   <section id="feedsec">
@@ -707,8 +710,7 @@ function thermoHistory() {
       h('span', {}, h('i', { style: 'background:#e6e9ee' }), 'inside'),
       h('span', {}, h('i', { style: 'background:#ff7a59' }), 'set to · heating'),
       outInRange ? h('span', {}, h('i', { style: 'background:#8b95a3' }), 'outside') : outText ? h('span', {}, outText) : null,
-      h('span', { style: 'margin-left:auto' }, today + ' today' + (yest ? ` · yesterday ${yest}` : ''))),
-    monthBars(th.days));
+      h('span', { style: 'margin-left:auto' }, today + ' today' + (yest ? ` · yesterday ${yest}` : ''))));
 }
 function monthBars(days) {
   if (!days?.length) return null;
@@ -793,6 +795,8 @@ function renderGlance() {
   const who = presenceCard(presenceScan);
   if (who) { who.classList.add('wide'); kids.unshift(who); }
   const st = statusRow(d); st.classList.add('wide'); kids.push(st);
+  const month = monthBars(d.thermostat?.days);
+  if (month) kids.push(h('div', { class: 'card heatmonth wide' }, month));
   if (d.setup?.length) kids.push(h('div', { class: 'setup wide' }, 'Not set up yet: ' + d.setup.join(', ') + ' (see README)'));
   g.replaceChildren(...kids);
   renderNow();
@@ -858,11 +862,12 @@ const calDay = t => {
   return diff <= 0 ? 'Today' : diff === 1 ? 'Tomorrow' : new Date(t).toLocaleDateString([], { weekday: 'long', month: 'short', day: 'numeric' });
 };
 
-// The strip under the title: what needs you first, then the temperature, then the quiet facts.
+// The strip under the title: only what needs a person. Temperature, weather, and a
+// closed garage are already on the page, so they don't get a second copy up here.
 function renderNow() {
   const bar = $('#now');
   if (!bar) return;
-  const alerts = [], rest = [];
+  const alerts = [];
   const net = homeData?.internet, health = homeData?.net;
   if (net && !net.up) alerts.push(nowChip('globe', 'bad', 'Internet', 'down since ' + clock(net.since), () => { location.hash = '#network'; }));
   else if (health && !health.ok) alerts.push(nowChip('wifi', 'warn', 'Network', health.words, () => { location.hash = '#network'; }));
@@ -881,7 +886,6 @@ function renderNow() {
     if (g.noSensor) continue;
     const go = () => jumpTo(`[data-id="${CSS.escape(g.id)}"]`);
     if (g.door === 'open') alerts.push(nowChip('up', 'warn', g.label, 'open', go));
-    else rest.push(nowChip('down', g.door === 'closed' ? 'ok' : '', g.label, g.door === 'closed' ? 'closed' : 'unknown', go));
   }
   for (const l of devices.filter(d => d.kind === 'laundry')) {
     const go = () => jumpTo(`[data-id="${CSS.escape(l.id)}"]`);
@@ -893,12 +897,6 @@ function renderNow() {
       alerts.push(nowChip(glyph, 'accent', l.label, left, go));
       continue;
     }
-    const finished = lastEvent(l.id, ['done']);
-    if (!finished) continue;
-    const age = Date.now() - new Date(finished.time);
-    if (age >= 3 * 3600e3) continue;
-    const chip = nowChip(glyph, 'ok', l.label, h('span', {}, 'done ', h('span', { 'data-ago': finished.time }, ago(finished.time))), go);
-    (age < 90 * 60 * 1000 ? alerts : rest).push(chip);
   }
   for (const f of devices.filter(d => d.kind === 'fridge')) {
     const go = () => jumpTo(`[data-id="${CSS.escape(f.id)}"]`);
@@ -910,37 +908,25 @@ function renderNow() {
     }
   }
   const ink = printerProblem(homeData?.printer);
-  if (ink === 'offline' || ink === 'needs attention') alerts.push(nowChip('printer', ink === 'offline' ? 'bad' : 'warn', 'Printer', ink, () => jumpTo('.stat')));
-  else if (ink) rest.push(nowChip('printer', 'warn', 'Printer', ink, () => jumpTo('.stat')));
+  if (ink) alerts.push(nowChip('printer', ink === 'offline' ? 'bad' : 'warn', 'Printer', ink, () => jumpTo('.stat')));
 
   const recent = ['chime', 'reminder', 'person', 'fleet'].map(kind => events.find(e => {
     if (e.kind !== kind || !important(e)) return false;
     const age = Date.now() - new Date(e.time);
     return age < (kind === 'person' ? 20 : 45) * 60 * 1000;
   })).find(Boolean);
-  if (recent) {
-    const tone = recent.kind === 'chime' || recent.kind === 'reminder' ? 'warn' : '';
-    const chip = nowChip(ICON[recent.kind] || 'dot', tone, label(recent),
-      h('span', {}, recent.device + ' · ', h('span', { 'data-ago': recent.time }, ago(recent.time))), () => jumpTo('#feedsec'));
-    (tone ? alerts : rest).push(chip);
+  if (recent && (recent.kind === 'chime' || recent.kind === 'reminder')) {
+    alerts.push(nowChip(ICON[recent.kind] || 'dot', 'warn', label(recent),
+      h('span', {}, recent.device + ' · ', h('span', { 'data-ago': recent.time }, ago(recent.time))), () => jumpTo('#feedsec')));
   }
 
-  const climate = [];
-  const thermo = devices.find(d => d.kind === 'thermostat');
-  if (thermo?.tempF != null) {
-    const heating = thermo.hvac === 'HEATING', cooling = thermo.hvac === 'COOLING';
-    const word = thermo.eco === 'MANUAL_ECO' ? 'eco' : thermo.mode === 'OFF' ? 'off' : heating ? 'heating' : cooling ? 'cooling' : 'inside';
-    climate.push(nowChip('thermometer', heating ? 'heat' : cooling ? 'cool' : '', Math.round(thermo.tempF) + '°', word, () => jumpTo('.thermo')));
-  }
-  const out = homeData?.weather?.now;
-  if (out?.tempF != null) climate.push(nowChip('sun', '', Math.round(out.tempF) + '°', shortSky(out.text || 'outside'), () => jumpTo('.wx')));
   const cue = nextCue(homeData?.calendar);
-  if (cue) (cue.chore ? alerts : rest).push(nowChip('calendar', cue.chore ? 'warn' : '', cue.title, cue.when, () => jumpTo('.cal')));
+  if (cue?.chore) alerts.push(nowChip('calendar', 'warn', cue.title, cue.when, () => jumpTo('.cal')));
   for (const p of household(presenceScan)) {
-    if (p.here) rest.push(nowChip('person', 'ok', p.name, 'home', () => { location.hash = '#network'; }));
+    if (p.here) alerts.push(nowChip('person', 'ok', p.name, 'home', () => { location.hash = '#network'; }));
   }
 
-  const chips = [...alerts, ...climate, ...rest];
+  const chips = alerts;
   bar.replaceChildren(...chips);
   bar.hidden = chips.length === 0;
   syncHeader();
@@ -1646,13 +1632,16 @@ function routineGroup(g) {
 }
 function presentFeed(groups) {
   const cutoff = Date.now() - QUIET_AFTER;
+  const laundryAfter = Date.now() - 30 * 60 * 1000;
   const items = [];
   const buckets = new Map();
   for (const g of groups) {
     const t = new Date(g.events[0].time).getTime();
-    if (routineGroup(g) && t < cutoff) {
-      const key = dayOf(g.events[0].time) + '\n' + g.place;
-      const b = buckets.get(key) || { t, groups: [] };
+    const laundry = g.events.every(e => e.kind === 'done');
+    // A finished load is on the machine card. After half an hour the feed keeps one line per day.
+    if ((routineGroup(g) && t < cutoff) || (laundry && t < laundryAfter)) {
+      const key = (laundry ? 'laundry' : g.place) + '\n' + dayOf(g.events[0].time);
+      const b = buckets.get(key) || { t, groups: [], laundry };
       b.groups.push(g);
       if (t > b.t) b.t = t;
       buckets.set(key, b);
@@ -1687,41 +1676,25 @@ function todayPlaces() {
 }
 function weekLaundry() {
   const start = new Date(); start.setHours(0, 0, 0, 0); start.setDate(start.getDate() - 6);
-  const days = [];
-  for (let i = 0; i < 7; i++) {
-    const d = new Date(start); d.setDate(start.getDate() + i);
-    days.push({ key: d.toDateString(), washer: 0, dryer: 0 });
-  }
-  const idx = new Map(days.map((d, i) => [d.key, i]));
+  let washer = 0, dryer = 0;
   for (const e of events) {
-    if (e.kind !== 'done') continue;
-    const i = idx.get(new Date(e.time).toDateString());
-    if (i == null) continue;
-    if (/dry/i.test(e.device)) days[i].dryer++;
-    else days[i].washer++;
+    if (e.kind !== 'done' || new Date(e.time) < start) continue;
+    if (/dry/i.test(e.device)) dryer++;
+    else washer++;
   }
-  const washer = days.reduce((a, d) => a + d.washer, 0);
-  const dryer = days.reduce((a, d) => a + d.dryer, 0);
   if (!washer && !dryer) return null;
-  return { days, washer, dryer };
+  return { washer, dryer };
 }
 function renderDigest() {
   const el = $('#digest');
   if (!el) return;
   const places = todayPlaces();
   const laundry = weekLaundry();
-  const kids = [];
-  if (places.length) kids.push(h('div', {}, h('b', {}, 'Today '), places.map(p => p.place + ' ' + p.n).join(' · ')));
-  if (laundry) {
-    const max = Math.max(1, ...laundry.days.map(d => d.washer + d.dryer));
-    kids.push(h('div', {},
-      h('b', {}, 'Laundry '),
-      `washer ${laundry.washer} · dryer ${laundry.dryer} this week`,
-      h('div', { class: 'bars', style: 'height:22px;margin-top:4px' }, laundry.days.map(d =>
-        h('i', { class: 'do', style: `height:${Math.round(100 * (d.washer + d.dryer) / max)}%`, title: `${d.washer} washer · ${d.dryer} dryer` })))));
-  }
-  el.replaceChildren(...kids);
-  el.hidden = kids.length === 0;
+  const bits = [];
+  if (places.length) bits.push(places.map(p => p.place + ' ' + p.n).join(' · '));
+  if (laundry) bits.push(`washer ${laundry.washer} · dryer ${laundry.dryer} this week`);
+  el.replaceChildren(bits.length ? h('span', {}, h('b', {}, 'Today '), bits.join(' · ')) : '');
+  el.hidden = bits.length === 0;
 }
 function renderFeed() {
   renderDigest();
@@ -1739,6 +1712,18 @@ function renderFeed() {
     if (d !== day) { rows.push(h('div', { class: 'day' }, d)); day = d; }
     if (item.quiet) {
       const evs = item.quiet.groups.flatMap(g => g.events);
+      if (item.quiet.laundry) {
+        const dryer = evs.filter(e => /dry/i.test(e.device)).length;
+        const washer = evs.length - dryer;
+        const bits = [washer ? 'washer ' + washer : '', dryer ? 'dryer ' + dryer : ''].filter(Boolean).join(' · ');
+        rows.push(h('div', { class: 'ev' },
+          h('div', { class: 'thumb icon' }, icon('washer', 18)),
+          h('div', { class: 'grow' },
+            h('div', { class: 'who' }, 'Laundry'),
+            h('div', { class: 'kind done' }, bits)),
+          feedWhen(evs[0].time)));
+        continue;
+      }
       const names = [...new Set(evs.map(e => e.device))];
       const who = names.length > 1 ? placeOf(names[0]) : names[0];
       rows.push(h('div', { class: 'ev' },
