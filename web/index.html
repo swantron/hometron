@@ -29,18 +29,18 @@
   :focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
   button:focus-visible, a:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
 
-  /* Phones: one column in order of use (controls, what happened, cameras, the rest).
-     Desktop: cameras + the house at a glance on the left, controls + activity on the right. */
+  /* Phones: cameras, then the controls, then what happened.
+     Desktop: cameras and the day on the left, activity fixed on the right. */
   main { display:flex; flex-direction:column; gap:16px; padding:16px; }
   main > .col { display:contents; }
-  #quick { order:1; } #feedsec { order:2; } #camsec { order:3; } #glance { order:4; }
+  #camsec { order:1; } #quick { order:2; } #feedsec { order:3; } #glance { order:4; }
   @media (min-width:1000px) {
     main { display:grid; grid-template-columns:minmax(0, 2fr) minmax(320px, 1fr); align-items:start; }
     main > .col { display:flex; flex-direction:column; gap:16px; min-width:0; }
+    #camsec, #quick, #glance, #feedsec { order:0; }
     #glance { grid-template-columns:1fr 1fr; align-items:start; }
     #glance > .wide { grid-column:1 / -1; }
-    /* Controls above the cameras (thermostat on the right); Activity gets the whole right
-       column and stays in view while the left side scrolls. */
+    /* Activity gets the whole right column and stays in view while the left side scrolls. */
     #quick { grid-template-columns:1fr 1fr; grid-auto-flow:dense; align-items:start; }
     #quick > .thermo { grid-column:2; grid-row:span 4; }
     #quick > :not(.thermo) { grid-column:1; }
@@ -151,12 +151,21 @@
   #nethealth { margin-bottom:18px; }
   .nh-top { display:flex; align-items:center; gap:12px; flex-wrap:wrap; padding:12px 14px; }
   .nh-top .big { font-size:18px; font-weight:600; } .nh-top .big.ok { color:var(--ok); } .nh-top .big.bad { color:var(--bad); }
-  .nh-grid { display:grid; gap:12px; grid-template-columns:repeat(auto-fit, minmax(300px, 1fr)); margin-top:12px; }
+  .nh-grid { display:grid; gap:12px; grid-template-columns:repeat(auto-fit, minmax(300px, 1fr)); margin-top:12px; align-items:start; }
   .nh-grid .card { padding:12px 14px; }
+  .meshgrid { display:grid; gap:12px; grid-template-columns:repeat(auto-fit, minmax(360px, 1fr)); margin-top:12px; align-items:start; }
+  .meshgrid > .card { padding:12px 14px; }
+  details.more { margin-top:8px; }
+  details.more summary { cursor:pointer; color:var(--dim); font-size:12px; list-style:none; }
+  details.more summary::-webkit-details-marker { display:none; }
+  details.more summary::before { content:'▸ '; }
+  details.more[open] summary::before { content:'▾ '; }
+  .out { padding:6px 0 2px; font-size:12px; border-top:1px solid var(--line); }
   .nh-grid h3 { margin:0 0 8px; font-size:12px; text-transform:uppercase; letter-spacing:1px; color:var(--dim); font-weight:500; }
   .nh-chart svg { width:100%; height:120px; display:block; }
-  .kv { display:flex; justify-content:space-between; gap:10px; padding:3px 0; font-size:13px; border-bottom:1px solid var(--line); }
+  .kv { display:flex; justify-content:space-between; gap:10px; padding:3px 0; font-size:13px; border-bottom:1px solid var(--line); align-items:baseline; }
   .kv:last-child { border-bottom:0; }
+  .kv > span:last-child { text-align:right; }
   .kv .dim { font-size:12px; }
   .warnc { color:var(--warn); } .badc { color:var(--bad); } .okc { color:var(--ok); }
 
@@ -164,7 +173,14 @@
   .cams { display:grid; gap:12px; grid-template-columns:repeat(auto-fill, minmax(300px, 1fr)); }
   .cam .view { position:relative; aspect-ratio:16/9; background:#000; display:flex; align-items:center; justify-content:center; cursor:pointer; }
   .cam video, .cam img { width:100%; height:100%; object-fit:cover; display:block; }
-  .cam .view .play { position:absolute; width:56px; height:56px; border-radius:50%; background:rgba(0,0,0,.55); border:1px solid rgba(255,255,255,.25); display:grid; place-items:center; color:#fff; }
+  .cam .view .play { position:absolute; width:44px; height:44px; border-radius:50%; background:rgba(0,0,0,.55); border:1px solid rgba(255,255,255,.25); display:grid; place-items:center; color:#fff; transition:opacity .15s; }
+  @media (hover:hover) {
+    .cam .view:has(img) .play, .cam .view:has(video) .play { opacity:0; }
+    .cam .view:hover .play, .cam .view:focus-within .play { opacity:1; }
+  }
+  @media (hover:none) {
+    .cam .view:has(img) .play, .cam .view:has(video) .play { width:34px; height:34px; right:8px; bottom:8px; }
+  }
   .cam .view .vhint { position:absolute; bottom:8px; color:#c9d1db; font-size:12px; }
   .cam.live .view .play, .cam.live .view .vhint { display:none; }
   .cam .bar { display:flex; align-items:center; gap:8px; padding:8px 10px; }
@@ -178,6 +194,7 @@
 
   /* feed */
   .chips { margin-left:auto; display:flex; gap:2px; background:#12171d; border:1px solid var(--line); border-radius:999px; padding:2px; }
+  #camsec .chips { margin-left:12px; }
   .chips button { padding:3px 10px; font-size:12px; text-transform:none; letter-spacing:0; border-radius:999px; border-color:transparent; background:transparent; }
   .chips button:hover { border-color:transparent; background:#26303b; }
   .chips button.on { background:#2c3846; color:var(--text); border-color:transparent; }
@@ -192,7 +209,7 @@
     main { padding:10px; gap:12px; }
   }
   .day { position:sticky; top:0; z-index:1; color:var(--dim); font-size:11px; font-weight:600; text-transform:uppercase; letter-spacing:.08em; margin:0 -8px; padding:8px 12px 4px; background:var(--card); }
-  .ev { display:flex; gap:10px; align-items:center; padding:7px 6px; border-radius:8px; }
+  .ev { display:flex; gap:10px; align-items:center; padding:4px 6px; border-radius:8px; }
   .ev:hover { background:#202731; }
   .ev .who { font-weight:600; overflow-wrap:break-word; }
   .ev .kind { font-size:12px; font-weight:600; }
@@ -289,9 +306,9 @@
 </header>
 <main>
   <div class="col">
-  <section id="quick"></section>
   <section id="camsec"><h2>Cameras <span class="chips"><button id="snapall" title="Grab a fresh still from every camera">Refresh stills</button></span></h2><div class="cams" id="cams"></div></section>
   <section id="glance"></section>
+  <section id="quick"></section>
   </div>
   <div class="col">
   <section id="feedsec">
@@ -399,10 +416,10 @@ async function loadDevices() {
     const r = await fetch('/api/devices');
     if (!r.ok) throw new Error(await r.text());
     devices = await r.json();
-    $('#status').textContent = clock(Date.now());
-    $('#status').title = 'Last refreshed';
+    $('#status').textContent = '';
   } catch (e) { $('#status').textContent = 'offline'; toast('Could not load devices: ' + e.message); return; }
   renderQuick(); renderCams();
+  if (lastScan && location.hash === '#network') renderNetwork(lastScan);
 }
 
 // ---------- quick controls: garage + thermostat ----------
@@ -435,8 +452,8 @@ function renderQuick() {
 function fridgeCard(f) {
   if (f.run === 'signin' || f.run === 'signing-in') return h('div', { class: 'card laundry wait', 'data-id': f.id },
     h('div', { class: 'glyph' }, icon('fridge', 22)),
-    h('div', { class: 'grow' }, h('div', { class: 'state', style: 'color:var(--warn)' }, f.run === 'signin' ? 'SmartThings sign-in expired' : 'Waiting for sign-in'),
-      h('div', { class: 'dim' }, f.run === 'signin' ? 'Opens Chrome on the server’s screen. Sign in there over Screen Sharing; hometron does the rest.' : f.problem)),
+    h('div', { class: 'grow' }, h('div', { class: 'state', style: 'color:var(--warn)' }, f.run === 'signin' ? 'Fridge sign-in expired' : 'Waiting for sign-in'),
+      h('div', { class: 'dim' }, f.run === 'signin' ? 'Sign in on the server, over Screen Sharing.' : f.problem)),
     f.run === 'signin' ? h('button', { onclick: async e => {
       e.target.disabled = true;
       try { await postJSON('/api/smartthings/signin', {}); toastOK('Chrome is open on the server: connect with Screen Sharing to sign in.'); }
@@ -727,9 +744,27 @@ const shortSky = t => {
 };
 
 function calendarCard(c) {
-  const rows = []; let day = null;
+  const list = c.events.slice(0, 40);
+  const keyOf = e => e.title + '\n' + (e.allDay ? 'all' : clock(e.start));
+  const buckets = new Map();
+  for (const e of list) {
+    if (!buckets.has(keyOf(e))) buckets.set(keyOf(e), []);
+    buckets.get(keyOf(e)).push(e);
+  }
+  const consumed = new Set();
+  const rows = [];
+  for (const [key, same] of buckets) {
+    if (same.length < 3 || same[0].chore) continue;
+    consumed.add(key);
+    const e = same[0], last = same[same.length - 1];
+    rows.push(h('div', { class: 'e' },
+      h('div', { class: 't' }, e.allDay ? 'daily' : clock(e.start)),
+      h('div', {}, e.title, h('div', { class: 'dim' }, `${calDay(e.start)} – ${calDay(last.start)}`))));
+  }
+  let day = null;
   const now = Date.now();
-  for (const e of c.events.slice(0, 14)) {
+  for (const e of list) {
+    if (consumed.has(keyOf(e))) continue;
     const d = calDay(e.start);
     if (d !== day) { rows.push(h('div', { class: 'd' }, d)); day = d; }
     rows.push(h('div', { class: 'e' + (e.chore ? ' chore' : '') + (!e.allDay && new Date(e.end) < now ? ' past' : '') },
@@ -995,16 +1030,16 @@ function renderHealth({ net: n, internet: net }) {
     const r = net.report;
     cards.push(h('div', { class: 'card' }, h('h3', {}, 'Uptime'),
       kv('Last 7 days', pct(r.up7)), kv('Last 30 days', pct(r.up30)),
-      kv('Internet outages (30 days)', r.outages30 ? `${r.outages30} · ${r.downMin30} min total` : 'none'),
+      kv('Outages, 30 days', r.outages30 ? `${r.outages30} · ${r.downMin30} min` : 'none'),
       kv('Watching since', new Date(r.since).toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' })),
-      ...(net.outages || []).slice(0, 6).map(o => kv(new Date(o.start).toLocaleString([], { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }),
-        durMin(o.start, o.end) + (o.local ? ' · house Wi-Fi, not the internet' : '') + (o.cause ? ': ' + o.cause : ''), o.local ? 'warnc' : 'badc'))));
+      outageList(net.outages)));
   }
   cards.push(h('div', { class: 'card' }, h('h3', {}, 'Speed tests'),
-    ...(net?.speeds?.length ? net.speeds.map(sp => kv(`${Math.round(sp.down)}↓ ${sp.up ? Math.round(sp.up) + '↑' : ''} Mbps`, `${sp.by || ''} · ${ago(sp.at)}${sp.pingMs ? ' · ' + sp.pingMs + ' ms' : ''}`))
+    ...(net?.speeds?.length ? net.speeds.map(sp => h('div', { class: 'out' },
+      h('div', {}, `${Math.round(sp.down)}↓${sp.up ? ' ' + Math.round(sp.up) + '↑' : ''} Mbps`),
+      h('div', { class: 'dim' }, [sp.by, ago(sp.at), sp.pingMs ? sp.pingMs + ' ms' : null].filter(Boolean).join(' · '))))
       : [h('div', { class: 'dim' }, 'None yet. Run one from a laptop or phone with good Wi-Fi: the result is that device’s speed, which is the best measure of the internet we have.')])));
 
-  if (n?.routers?.length) cards.push(h('div', { class: 'card' }, h('h3', {}, 'Wi-Fi mesh'), ...n.routers.map(r => unitBlock(r, n.samples || []))));
   if (n?.tailscale?.length) cards.push(h('div', { class: 'card' }, h('h3', {}, 'Tailscale'),
     ...n.tailscale.map(t => {
       const days = t.keyExpiry ? Math.floor((new Date(t.keyExpiry) - Date.now()) / 864e5) : null;
@@ -1026,8 +1061,24 @@ function renderHealth({ net: n, internet: net }) {
       weak ? h('div', { class: 'dim', style: 'margin-top:6px' }, 'Weak link: fine for watching the network, which is why speed tests run on your device instead.') : null));
   }
   const recent = events.filter(e => e.kind === 'network' || e.kind === 'internet').slice(0, 8);
-  if (recent.length) cards.push(h('div', { class: 'card' }, h('h3', {}, 'Recent changes'), ...recent.map(e => kv(e.device, ago(e.time)))));
-  box.replaceChildren(top, h('div', { class: 'nh-grid' }, cards));
+  if (recent.length) cards.push(h('div', { class: 'card' }, h('h3', {}, 'Recent changes'), ...recent.map(e => h('div', { class: 'out' },
+    h('div', {}, e.device), h('div', { class: 'dim' }, ago(e.time))))));
+  const mesh = n?.routers?.length ? h('div', {},
+    h('h2', {}, 'Wi-Fi mesh'),
+    h('div', { class: 'meshgrid' }, n.routers.map(r => h('div', { class: 'card' }, unitBlock(r, n.samples || []))))) : null;
+  box.replaceChildren(top, h('div', { class: 'nh-grid' }, cards), mesh);
+}
+function outageList(outages) {
+  const list = (outages || []).slice(0, 6);
+  if (!list.length) return null;
+  return h('details', { class: 'more' },
+    h('summary', {}, list.length === 1 ? '1 outage' : `${list.length} outages`),
+    ...list.map(o => {
+      const when = new Date(o.start).toLocaleString([], { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+      return h('div', { class: 'out ' + (o.local ? 'warnc' : 'badc') },
+        h('div', {}, `${when} · ${durMin(o.start, o.end)}` + (o.local ? ' · house Wi-Fi' : '')),
+        o.cause ? h('div', { class: 'dim' }, o.cause) : null);
+    }));
 }
 // unitBlock: one Google/Nest Wifi unit. Points get a 24-hour answered/missed strip and
 // their drop log, since a flaky point takes everything near it offline.
@@ -1061,18 +1112,23 @@ function unitBlock(r, samples) {
       return gone >= 0.7 * (b - a);
     };
     const log = [...(r.drops || []), ...(r.struggles || []).filter(d => !covered(d))].sort((a, b) => new Date(b.start) - new Date(a.start));
-    for (const d of log.slice(0, 6)) kids.push(kv(
-      new Date(d.start).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' }),
-      d.struggle
+    const extra = [];
+    for (const d of log.slice(0, 6)) extra.push(h('div', { class: 'out ' + (d.struggle ? 'warnc' : 'badc') },
+      h('div', { class: 'dim' }, new Date(d.start).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' })),
+      h('div', {}, d.struggle
         ? `${d.end ? durMin(d.start, d.end) : 'now'} · bad link · ${d.worst >= 100 ? 'cut off at worst' : d.worst ? `up to ${d.worst}% lost` : 'slow'}${d.worstMs >= 300 ? ` · ${d.worstMs >= 1000 ? (d.worstMs / 1000).toFixed(1) + ' s' : d.worstMs + ' ms'} round trips` : ''}`
-        : `${durMin(d.start, d.end)}${d.restarted ? ' · restarted' : ' · lost link'}${d.outF != null ? ` · ${Math.round(d.outF)}° out` : ''}`,
-      d.struggle ? 'warnc' : 'badc'));
+        : `${durMin(d.start, d.end)}${d.restarted ? ' · restarted' : ' · lost link'}${d.outF != null ? ` · ${Math.round(d.outF)}° out` : ''}`)));
     const hint = linkHint(r, main);
-    if (hint) kids.push(h('div', { class: 'dim', style: 'margin-top:6px' }, hint));
+    if (hint) extra.push(h('div', { class: 'dim', style: 'margin-top:6px' }, hint));
     // Only for a unit that could be out in the cold; indoors, freezing weather outside is just December.
     const cold = /garage|shed|barn|porch|patio|outdoor|outside|basement/i.test(r.name) ? (r.drops || []).filter(d => d.outF != null && d.outF < 32).length : 0;
-    if (cold >= 2 && cold >= (r.drops || []).length / 2) kids.push(h('div', { class: 'dim', style: 'margin-top:6px' },
+    if (cold >= 2 && cold >= (r.drops || []).length / 2) extra.push(h('div', { class: 'dim', style: 'margin-top:6px' },
       `${cold} of the recent drops happened below freezing outside. Google rates these units for roughly 32–95°F, so if this point is in an unheated garage, the cold is a likely cause.`));
+    if (extra.length) {
+      const det = h('details', { class: 'more' }, h('summary', {}, 'Recent drops'), ...extra);
+      if ((r.struggles || []).some(d => !d.end)) det.open = true;
+      kids.push(det);
+    }
   }
   if (r.updating) kids.push(kv('Firmware', 'updating now', 'warnc'));
   else kids.push(kv('Firmware', r.firmware));
@@ -1219,7 +1275,7 @@ function showStill(id) {
     kids.push(still.video
       ? h('video', { src: still.src, muted: true, autoplay: true, loop: true, playsinline: true })
       : h('img', { src: still.src, alt: '' }));
-    kids.push(h('span', { class: 'badge' }, still.label ? `${still.label} · ${ago(still.time)}` : ago(still.time)));
+    kids.push(h('span', { class: 'badge' }, ago(still.time)));
   }
   kids.push(h('div', { class: 'play' }, icon('play', 24)));
   if (!still) kids.push(h('div', { class: 'vhint' }, 'Tap for live view'));
@@ -1440,6 +1496,47 @@ function upsertEvent(ev) {
   events = [ev, ...events.filter(e => e.id !== ev.id)].sort((a, b) => new Date(b.time) - new Date(a.time));
 }
 
+const MEDIA_KINDS = new Set(['person', 'chime', 'motion', 'sound', 'clip']);
+const KIND_RANK = { chime: 0, person: 1, clip: 2, motion: 3, sound: 4 };
+const placeOf = device => device.replace(/\s+(camera|doorbell|cam)$/i, '').trim() || device;
+
+// A person at the door trips the doorbell and the camera together, often more than once.
+// Show that as one row. The stored events stay separate, so alerts are unchanged.
+function groupFeed(shown) {
+  const groups = [];
+  for (const ev of shown) {
+    const place = MEDIA_KINDS.has(ev.kind) ? placeOf(ev.device).toLowerCase() : null;
+    const prev = groups[groups.length - 1];
+    const newest = prev?.events[0];
+    const oldest = prev?.events[prev.events.length - 1];
+    const close = place && newest && prev.place === place && dayOf(newest.time) === dayOf(ev.time)
+      && new Date(newest.time) - new Date(ev.time) <= 10 * 60 * 1000
+      && new Date(oldest.time) - new Date(ev.time) <= 3 * 60 * 1000;
+    if (close) prev.events.push(ev);
+    else groups.push({ place, events: [ev] });
+  }
+  return groups;
+}
+function feedDetail(evs, lead) {
+  const n = evs.reduce((s, e) => s + (e.count || 1), 0);
+  const devices = [...new Set(evs.map(e => e.device))];
+  if (lead.kind === 'chime') return 'Doorbell';
+  const kind = label(lead);
+  if (devices.length > 1) {
+    const parts = [...new Set(devices.map(d => /doorbell/i.test(d) ? 'doorbell' : 'camera'))]
+      .sort((a, b) => (a === 'doorbell' ? 0 : 1) - (b === 'doorbell' ? 0 : 1));
+    return kind + ' · ' + parts.join(' and ');
+  }
+  return n > 1 ? `${kind} ×${n}` : kind;
+}
+function feedWhen(t) {
+  const age = Date.now() - new Date(t);
+  const rel = ago(t), abs = clock(t);
+  // data-ago is rewritten every minute; only the recent rows use it, so older rows keep the clock time.
+  if (age < 6 * 3600e3) return h('div', { class: 'when', title: abs, 'data-ago': t }, rel);
+  return h('div', { class: 'when', title: rel }, abs);
+}
+
 function renderFeed() {
   const feed = $('#feed');
   const shown = events.filter(e => filter === 'all' || important(e));
@@ -1449,25 +1546,33 @@ function renderFeed() {
     return;
   }
   const rows = []; let day = null;
-  for (const ev of shown) {
-    const d = dayOf(ev.time);
+  const at = feed.scrollTop;
+  for (const group of groupFeed(shown)) {
+    const evs = group.events;
+    const lead = evs.reduce((a, b) => (KIND_RANK[a.kind] ?? 9) <= (KIND_RANK[b.kind] ?? 9) ? a : b);
+    const pictured = evs.find(e => e.media) || lead;
+    const devices = [...new Set(evs.map(e => e.device))];
+    const d = dayOf(evs[0].time);
     if (d !== day) { rows.push(h('div', { class: 'day' }, d)); day = d; }
     let thumb;
-    if (ev.media) {
-      const isVid = ev.media.endsWith('.mp4');
-      thumb = h('div', { class: 'thumb media', onclick: () => openMedia(ev) },
-        isVid ? h('video', { src: '/media/' + ev.media + '#t=0.5', muted: true, playsinline: true, preload: 'metadata', class: 'thumb' })
-              : h('img', { src: '/media/' + ev.media, loading: 'lazy', alt: '', class: 'thumb' }),
-        isVid ? h('span', { class: 'tag' }, icon('play', 10)) : null);
-    } else thumb = h('div', { class: 'thumb icon' }, icon(ICON[ev.kind] || 'dot', 18));
+    if (pictured.media) {
+      const isVid = pictured.media.endsWith('.mp4');
+      const clips = evs.filter(e => e.media).length;
+      thumb = h('div', { class: 'thumb media', onclick: () => openMedia(pictured) },
+        isVid ? h('video', { src: '/media/' + pictured.media + '#t=0.5', muted: true, playsinline: true, preload: 'metadata', class: 'thumb' })
+              : h('img', { src: '/media/' + pictured.media, loading: 'lazy', alt: '', class: 'thumb' }),
+        isVid ? h('span', { class: 'tag' }, icon('play', 10)) : null,
+        clips > 1 ? h('span', { class: 'tag', style: 'left:4px;right:auto' }, String(clips)) : null);
+    } else thumb = h('div', { class: 'thumb icon' }, icon(ICON[lead.kind] || 'dot', 18));
     rows.push(h('div', { class: 'ev' },
       thumb,
       h('div', { class: 'grow' },
-        h('div', { class: 'who' }, ev.device),
-        h('div', { class: 'kind ' + ev.kind }, label(ev), ev.count > 1 ? h('span', { class: 'dim' }, ` ×${ev.count}`) : null)),
-      h('div', { class: 'when' }, clock(ev.time), h('br'), h('span', { 'data-ago': ev.time }, ago(ev.time)))));
+        h('div', { class: 'who' }, devices.length > 1 ? placeOf(devices[0]) : devices[0]),
+        h('div', { class: 'kind ' + lead.kind }, feedDetail(evs, lead))),
+      feedWhen(evs[0].time)));
   }
   feed.replaceChildren(...rows);
+  feed.scrollTop = at;
   renderNow();
 }
 
@@ -1487,7 +1592,7 @@ $$('#feedsec .chips button').forEach(b => {
   b.classList.toggle('on', b.dataset.f === filter);
   b.addEventListener('click', () => {
     filter = b.dataset.f; localStorage.setItem('feedFilter', filter);
-    $$('.chips button').forEach(x => x.classList.toggle('on', x === b));
+    $$('#feedsec .chips button').forEach(x => x.classList.toggle('on', x === b));
     renderFeed();
   });
 });
@@ -1586,39 +1691,53 @@ async function loadNetwork(rescan) {
   $('#rescan').disabled = false;
 }
 
+function hostTitle(x) {
+  const name = (x.name || '').replace(/\.local$/i, '');
+  const who = x.private ? 'Private MAC' : (x.vendor || 'Unknown maker');
+  const hex = /^[0-9a-f]{12,}$/i.test(name);
+  const serial = name && !hex && name.length > 10 && !/[a-z]/.test(name);
+  if (!name || hex) return { title: who, sub: '' };
+  if (serial) return { title: who, sub: name };
+  return { title: name, sub: who };
+}
 function hostRow(x, gone) {
   const routerish = !x.gateway && !x.self && ROUTERISH.test(x.vendor || '');
-  const who = x.private ? 'Phone / laptop / VM (private MAC)' : (x.vendor || 'Unknown maker');
+  const { title, sub } = hostTitle(x);
   const seen = gone ? 'last ' + ago(x.lastSeen) : 'since ' + new Date(x.firstSeen).toLocaleDateString([], { month: 'short', day: 'numeric' });
   return h('tr', {},
     h('td', {},
-      h('div', {}, x.name || who,
+      h('div', {}, title,
         x.tailwind ? h('span', { class: 'tag tw' }, 'TAILWIND') : null,
         x.gateway ? h('span', { class: 'tag rt' }, 'gateway') : null,
         routerish ? h('span', { class: 'tag rt' }, 'router?') : null,
         x.self ? h('span', { class: 'tag' }, 'this server') : null,
         x.web && !x.tailwind ? h('span', { class: 'tag' }, 'web') : null),
-      x.name ? h('div', { class: 'dim' }, who) : null),
+      sub ? h('div', { class: 'dim' }, sub) : null),
     h('td', { class: 'mono' }, x.web ? h('a', { href: 'http://' + x.ip + '/', target: '_blank', rel: 'noopener', style: 'color:inherit' }, x.ip) : x.ip),
     h('td', { class: 'mono mac' }, x.mac),
     h('td', { class: 'dim' }, seen));
 }
 
+let lastScan = null;
 function renderNetwork(s) {
+  lastScan = s;
   if (s.error) { $('#netsum').textContent = 'Scan failed: ' + s.error; return; }
   const gw = s.hosts.find(x => x.gateway);
   $('#netsum').textContent = [`${s.hosts.length} devices on ${s.address} (${s.interface})`, `gateway ${s.gateway}` + (gw && gw.vendor ? ' · ' + gw.vendor : ''), `scanned ${ago(s.at)} in ${s.took}`].join(' · ');
   const tw = s.hosts.find(x => x.tailwind);
+  const known = devices.length > 0;
+  const garageOn = devices.some(d => d.kind === 'garage');
   const routers = s.hosts.filter(x => !x.gateway && !x.self && ROUTERISH.test(x.vendor || ''));
   let hint;
-  if (tw) hint = h('div', { class: 'hint good' }, 'Found a Tailwind at ' + tw.ip + '. Put that IP and its Local Control Key in tailwind.json on the server.');
+  if (!known || garageOn) hint = null;
+  else if (tw) hint = h('div', { class: 'hint good' }, 'Found a Tailwind at ' + tw.ip + '. Put that IP and its Local Control Key in tailwind.json on the server.');
   else {
     let msg = 'No Tailwind answering on ' + s.address + '. hometron only sees the network this server is connected to.';
     if (routers.length) msg += ' ' + routers.map(r => r.vendor + ' at ' + r.ip).join(', ') + (routers.length === 1 ? ' looks' : ' look') +
       ' like another router: everything connected through it is hidden from here and shows up as that one device.';
     hint = h('div', { class: 'hint' }, msg);
   }
-  $('#nethint').replaceChildren(hint);
+  $('#nethint').replaceChildren(...(hint ? [hint] : []));
   $('#nethosts').replaceChildren(...s.hosts.map(x => hostRow(x, false)));
   const gone = s.gone || [];
   $('#netgone').replaceChildren(...(gone.length ? gone.map(x => hostRow(x, true)) : [h('tr', {}, h('td', { class: 'dim' }, 'Nothing has dropped off.'))]));
@@ -1790,6 +1909,7 @@ function showView() {
   const view = location.hash === '#network' ? 'network' : location.hash === '#fleet' ? 'fleet' : 'home';
   $('main').hidden = view !== 'home'; $('#netview').hidden = view !== 'network'; $('#fleetview').hidden = view !== 'fleet';
   $$('nav a').forEach(a => a.classList.toggle('on', a.dataset.view === view));
+  window.scrollTo(0, 0);
   if (view !== 'home') Object.keys(streams).forEach(stopLive);
   if (view === 'network') { loadNetwork(false); loadHealth(); }
   if (view === 'fleet') loadFleet();
