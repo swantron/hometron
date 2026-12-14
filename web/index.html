@@ -205,7 +205,10 @@
   .chips button { padding:3px 10px; font-size:12px; text-transform:none; letter-spacing:0; border-radius:999px; border-color:transparent; background:transparent; }
   .chips button:hover { border-color:transparent; background:#26303b; }
   .chips button.on { background:#2c3846; color:var(--text); border-color:transparent; }
-  .feed { display:flex; flex-direction:column; gap:6px; padding:8px; }
+  /* overflow stays visible so the day labels can stick under the tabs.
+     .card sets overflow:hidden, which would trap them inside the list. */
+  .feed { display:flex; flex-direction:column; gap:6px; padding:8px; overflow:visible; }
+  .feed > .day:first-child { border-radius:12px 12px 0 0; }
   @media (max-width:640px) {
     .cams { grid-template-columns:1fr 1fr !important; gap:8px !important; }
     .cam.live { grid-column:1 / -1; }
@@ -214,7 +217,7 @@
     .cam .view .vhint { display:none; } .badge { font-size:10px; }
     main { padding:10px; gap:12px; }
   }
-  .day { position:sticky; top:calc(var(--header-h) + 48px); z-index:1; color:var(--dim); font-size:11px; font-weight:600; text-transform:uppercase; letter-spacing:.08em; margin:0 -8px; padding:8px 12px 4px; background:var(--card); }
+  .day { position:sticky; top:calc(var(--header-h) + 52px); z-index:3; color:var(--dim); font-size:11px; font-weight:600; text-transform:uppercase; letter-spacing:.08em; margin:0 -8px; padding:8px 12px 4px; background:var(--card); box-shadow:0 -8px 0 var(--card); }
   .ev { display:flex; gap:10px; align-items:center; padding:4px 6px; border-radius:8px; }
   .ev:hover { background:#202731; }
   .ev .who { font-weight:600; overflow-wrap:break-word; }
