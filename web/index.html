@@ -29,25 +29,20 @@
   :focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
   button:focus-visible, a:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
 
-  /* Phones: cameras, then what just happened, then the controls.
-     Desktop: cameras, then the controls you touch, with activity in a narrow column. */
+  /* Cameras stay up top. House, Activity, and Day are one panel at a time, so each
+     can use the width instead of being squeezed into a column or dropped off the page. */
   main { display:flex; flex-direction:column; gap:16px; padding:16px; }
-  main > .col { display:contents; }
-  #camsec { order:1; } #feedsec { order:2; } #quick { order:3; } #glance { order:4; }
+  .hometabs { display:grid; grid-template-columns:repeat(3, 1fr); gap:6px; position:sticky; top:var(--header-h); z-index:4; background:var(--bg); padding:2px 0 10px; }
+  .hometabs button { border-radius:999px; background:#171c22; padding:8px 10px; }
+  .hometabs button.on { border-color:var(--accent); background:#1d3550; }
+  .flash { outline:2px solid var(--accent); outline-offset:2px; }
   @media (min-width:1000px) {
-    main { display:grid; grid-template-columns:minmax(0, 1fr) minmax(340px, 400px); align-items:start; }
-    main > .col { display:flex; flex-direction:column; gap:16px; min-width:0; }
-    #camsec, #quick, #glance, #feedsec { order:0; }
     #glance { grid-template-columns:1fr 1fr; align-items:stretch; }
     #glance > .card:not(.wide) { height:100%; }
     #glance > .wide { grid-column:1 / -1; }
-    /* Activity gets the whole right column and stays in view while the left side scrolls. */
     #quick { grid-template-columns:1fr 1fr; grid-auto-flow:dense; align-items:start; }
     #quick > .thermo { grid-column:2; grid-row:span 4; }
     #quick > :not(.thermo) { grid-column:1; }
-    main > .col:last-child { position:sticky; top:calc(var(--header-h) + 12px); height:calc(100vh - var(--header-h) - 28px); }
-    #feedsec { flex:1; min-height:0; display:flex; flex-direction:column; }
-    #feedsec .feed { flex:1; max-height:none; }
     /* Cameras: the first (the doorbell) big, the rest four to its right, then rows of four. */
     .cams { grid-template-columns:repeat(4, minmax(0, 1fr)) !important; }
     .cams > .cam:first-child:nth-last-child(n+3) { grid-column:span 2; grid-row:span 2; display:flex; flex-direction:column; }
@@ -205,12 +200,12 @@
 
   /* feed */
   .chips { margin-left:auto; display:flex; gap:2px; background:#12171d; border:1px solid var(--line); border-radius:999px; padding:2px; }
+  #feedgroup { margin-left:8px; }
   #camsec .chips { margin-left:12px; }
   .chips button { padding:3px 10px; font-size:12px; text-transform:none; letter-spacing:0; border-radius:999px; border-color:transparent; background:transparent; }
   .chips button:hover { border-color:transparent; background:#26303b; }
   .chips button.on { background:#2c3846; color:var(--text); border-color:transparent; }
-  .feed { display:flex; flex-direction:column; gap:6px; max-height:75vh; overflow:auto; padding:8px; }
-  @media (max-width:999px) { .feed { max-height:440px; } }
+  .feed { display:flex; flex-direction:column; gap:6px; padding:8px; }
   @media (max-width:640px) {
     .cams { grid-template-columns:1fr 1fr !important; gap:8px !important; }
     .cam.live { grid-column:1 / -1; }
@@ -219,7 +214,7 @@
     .cam .view .vhint { display:none; } .badge { font-size:10px; }
     main { padding:10px; gap:12px; }
   }
-  .day { position:sticky; top:0; z-index:1; color:var(--dim); font-size:11px; font-weight:600; text-transform:uppercase; letter-spacing:.08em; margin:0 -8px; padding:8px 12px 4px; background:var(--card); }
+  .day { position:sticky; top:calc(var(--header-h) + 48px); z-index:1; color:var(--dim); font-size:11px; font-weight:600; text-transform:uppercase; letter-spacing:.08em; margin:0 -8px; padding:8px 12px 4px; background:var(--card); }
   .ev { display:flex; gap:10px; align-items:center; padding:4px 6px; border-radius:8px; }
   .ev:hover { background:#202731; }
   .ev .who { font-weight:600; overflow-wrap:break-word; }
@@ -332,18 +327,21 @@
   <div id="now" class="nowbar" role="group" aria-label="Right now" hidden></div>
 </header>
 <main>
-  <div class="col">
   <section id="camsec"><h2>Cameras <span class="chips"><button id="snapall" title="Grab a fresh still from every camera">Refresh stills</button></span></h2><div class="cams" id="cams"></div></section>
-  <section id="quick"></section>
-  <section id="glance"></section>
+  <div class="hometabs" role="tablist">
+    <button type="button" data-pane="house" role="tab">House</button>
+    <button type="button" data-pane="activity" role="tab">Activity</button>
+    <button type="button" data-pane="day" role="tab">Day</button>
   </div>
-  <div class="col">
+  <div id="pane-house" hidden><section id="quick"></section></div>
+  <div id="pane-activity">
   <section id="feedsec">
-    <h2>Activity <span class="chips"><button data-f="key" class="on">Important</button><button data-f="all">All</button></span></h2>
+    <h2>Activity <span class="chips" id="feedfilter"><button data-f="key" class="on">Important</button><button data-f="all">All</button></span><span class="chips" id="feedgroup"><button data-g="grouped">Grouped</button><button data-g="each">Each</button></span></h2>
     <div id="digest" class="digest" hidden></div>
     <div class="card feed" id="feed"><div class="empty">No events yet.</div></div>
   </section>
   </div>
+  <div id="pane-day" hidden><section id="glance"></section></div>
 </main>
 <div id="netview" hidden>
   <div id="nethealth"></div>
@@ -862,15 +860,14 @@ const calDay = t => {
   return diff <= 0 ? 'Today' : diff === 1 ? 'Tomorrow' : new Date(t).toLocaleDateString([], { weekday: 'long', month: 'short', day: 'numeric' });
 };
 
-// The strip under the title: only what needs a person. Temperature, weather, and a
-// closed garage are already on the page, so they don't get a second copy up here.
+// The strip under the title is the whole house, and each chip opens the panel that holds it.
 function renderNow() {
   const bar = $('#now');
   if (!bar) return;
-  const alerts = [];
+  const needs = [], facts = [];
   const net = homeData?.internet, health = homeData?.net;
-  if (net && !net.up) alerts.push(nowChip('globe', 'bad', 'Internet', 'down since ' + clock(net.since), () => { location.hash = '#network'; }));
-  else if (health && !health.ok) alerts.push(nowChip('wifi', 'warn', 'Network', health.words, () => { location.hash = '#network'; }));
+  if (net && !net.up) needs.push(nowChip('globe', 'bad', 'Internet', 'down since ' + clock(net.since), () => { location.hash = '#network'; }));
+  else if (health && !health.ok) needs.push(nowChip('wifi', 'warn', 'Network', health.words, () => { location.hash = '#network'; }));
   else {
     // A point can limp (slow, lossy) without the network status calling it down; the
     // mesh alert is the signal. Show it until its "healthy again" follow-up arrives.
@@ -878,74 +875,105 @@ function renderNow() {
     if (m && !/healthy again/.test(m.device) && Date.now() - new Date(m.time) < 6 * 3600e3) {
       const unit = (m.device.match(/^(.+?)(?:'s link| can't reach| dropped off)/) || [])[1] || 'Wi-Fi point';
       const what = /can't reach/.test(m.device) ? "can't reach Main Wifi" : /dropped off/.test(m.device) ? 'dropped off' : 'struggling';
-      alerts.push(nowChip('wifi', 'warn', unit, what, () => { location.hash = '#network'; }));
+      needs.push(nowChip('wifi', 'warn', unit, what, () => { location.hash = '#network'; }));
     }
   }
 
   for (const g of devices.filter(d => d.kind === 'garage')) {
-    if (g.noSensor) continue;
-    const go = () => jumpTo(`[data-id="${CSS.escape(g.id)}"]`);
-    if (g.door === 'open') alerts.push(nowChip('up', 'warn', g.label, 'open', go));
+    const go = () => openPane('house', `[data-id="${CSS.escape(g.id)}"]`);
+    if (g.noSensor) facts.push(nowChip('up', '', g.label, 'tap twice', go));
+    else if (g.door === 'open') needs.push(nowChip('up', 'warn', g.label, 'open', go));
+    else facts.push(nowChip('down', g.door === 'closed' ? 'ok' : '', g.label, g.door === 'closed' ? 'closed' : 'unknown', go));
   }
   for (const l of devices.filter(d => d.kind === 'laundry')) {
-    const go = () => jumpTo(`[data-id="${CSS.escape(l.id)}"]`);
+    const go = () => openPane('house', `[data-id="${CSS.escape(l.id)}"]`);
     const glyph = l.room === 'dryer' ? 'dryer' : 'washer';
     const waiting = l.waitSince && !l.active;
-    if (waiting) { alerts.push(nowChip(glyph, 'warn', l.label, 'load waiting', go)); continue; }
+    if (waiting) { needs.push(nowChip(glyph, 'warn', l.label, 'load waiting', go)); continue; }
     if (l.active) {
       const left = l.remainMin != null ? (l.remainMin >= 60 ? `${Math.floor(l.remainMin / 60)}h ${l.remainMin % 60}m left` : `${l.remainMin}m left`) : l.run;
-      alerts.push(nowChip(glyph, 'accent', l.label, left, go));
+      needs.push(nowChip(glyph, 'accent', l.label, left, go));
       continue;
     }
+    const finished = lastEvent(l.id, ['done']);
+    if (!finished || Date.now() - new Date(finished.time) >= 6 * 3600e3) continue;
+    facts.push(nowChip(glyph, 'ok', l.label, h('span', {}, 'done ', h('span', { 'data-ago': finished.time }, ago(finished.time))), go));
   }
   for (const f of devices.filter(d => d.kind === 'fridge')) {
-    const go = () => jumpTo(`[data-id="${CSS.escape(f.id)}"]`);
-    if (f.run === 'signin' || f.run === 'needs-signin' || f.run === 'signing-in') alerts.push(nowChip('fridge', 'warn', 'Fridge', 'sign in', go));
-    else if (f.problem) alerts.push(nowChip('fridge', 'bad', 'Fridge', 'needs a look', go));
+    const go = () => openPane('house', `[data-id="${CSS.escape(f.id)}"]`);
+    if (f.run === 'signin' || f.run === 'needs-signin' || f.run === 'signing-in') needs.push(nowChip('fridge', 'warn', 'Fridge', 'sign in', go));
+    else if (f.problem) needs.push(nowChip('fridge', 'bad', 'Fridge', 'needs a look', go));
     else {
       const open = (f.parts || []).filter(p => p.open);
-      if (open.length) alerts.push(nowChip('fridge', 'warn', 'Fridge', open.map(p => p.name).join(', ') + ' open', go));
+      if (open.length) needs.push(nowChip('fridge', 'warn', 'Fridge', open.map(p => p.name).join(', ') + ' open', go));
+      else facts.push(nowChip('fridge', 'ok', 'Fridge', 'closed', go));
     }
   }
   const ink = printerProblem(homeData?.printer);
-  if (ink) alerts.push(nowChip('printer', ink === 'offline' ? 'bad' : 'warn', 'Printer', ink, () => jumpTo('.stat')));
+  if (ink) (ink === 'offline' || ink === 'needs attention' ? needs : facts).push(nowChip('printer', ink === 'offline' ? 'bad' : 'warn', 'Printer', ink, () => openPane('day', '.stat')));
 
   const recent = ['chime', 'reminder', 'person', 'fleet'].map(kind => events.find(e => {
     if (e.kind !== kind || !important(e)) return false;
     const age = Date.now() - new Date(e.time);
     return age < (kind === 'person' ? 20 : 45) * 60 * 1000;
   })).find(Boolean);
-  if (recent && (recent.kind === 'chime' || recent.kind === 'reminder')) {
-    alerts.push(nowChip(ICON[recent.kind] || 'dot', 'warn', label(recent),
-      h('span', {}, recent.device + ' · ', h('span', { 'data-ago': recent.time }, ago(recent.time))), () => jumpTo('#feedsec')));
+  if (recent) {
+    const tone = recent.kind === 'chime' || recent.kind === 'reminder' ? 'warn' : '';
+    const chip = nowChip(ICON[recent.kind] || 'dot', tone, label(recent),
+      h('span', {}, recent.device + ' · ', h('span', { 'data-ago': recent.time }, ago(recent.time))), () => openPane('activity', '#feedsec'));
+    (tone ? needs : facts).push(chip);
   }
 
+  const thermo = devices.find(d => d.kind === 'thermostat');
+  if (thermo?.tempF != null) {
+    const heating = thermo.hvac === 'HEATING', cooling = thermo.hvac === 'COOLING';
+    const word = thermo.eco === 'MANUAL_ECO' ? 'eco' : thermo.mode === 'OFF' ? 'off' : heating ? 'heating' : cooling ? 'cooling' : 'inside';
+    facts.push(nowChip('thermometer', heating ? 'heat' : cooling ? 'cool' : '', Math.round(thermo.tempF) + '°', word, () => openPane('house', '.thermo')));
+  }
+  const out = homeData?.weather?.now;
+  if (out?.tempF != null) facts.push(nowChip('sun', '', Math.round(out.tempF) + '°', shortSky(out.text || 'outside'), () => openPane('day', '.wx')));
   const cue = nextCue(homeData?.calendar);
-  if (cue?.chore) alerts.push(nowChip('calendar', 'warn', cue.title, cue.when, () => jumpTo('.cal')));
+  if (cue) (cue.chore ? needs : facts).push(nowChip('calendar', cue.chore ? 'warn' : '', cue.title, cue.when, () => openPane('day', '.cal')));
   for (const p of household(presenceScan)) {
-    if (p.here) alerts.push(nowChip('person', 'ok', p.name, 'home', () => { location.hash = '#network'; }));
+    facts.push(nowChip('person', p.here ? 'ok' : '', p.name, p.here ? 'home' : 'away', () => openPane('day', '.presence')));
   }
 
-  const chips = alerts;
+  const chips = [...needs, ...facts];
   bar.replaceChildren(...chips);
   bar.hidden = chips.length === 0;
   syncHeader();
+}
+let homePane = localStorage.getItem('homePane') || 'activity';
+function showPane(name) {
+  if (!document.getElementById('pane-' + name)) name = 'activity';
+  homePane = name;
+  localStorage.setItem('homePane', name);
+  for (const id of ['house', 'activity', 'day']) {
+    const pane = document.getElementById('pane-' + id);
+    if (pane) pane.hidden = id !== name;
+    document.querySelector(`.hometabs [data-pane="${id}"]`)?.classList.toggle('on', id === name);
+  }
+}
+function openPane(name, sel) {
+  const leave = location.hash === '#network' || location.hash === '#fleet';
+  if (leave) { history.pushState(null, '', location.pathname); showView(); }
+  showPane(name);
+  if (!sel) { if (!leave) document.querySelector('.hometabs')?.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'start' }); return; }
+  requestAnimationFrame(() => {
+    const el = $(sel);
+    if (!el) return;
+    el.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'center' });
+    el.classList.add('flash');
+    setTimeout(() => el.classList.remove('flash'), 1600);
+  });
 }
 function nowChip(name, tone, primary, secondary, go) {
   return h('button', { type: 'button', class: 'chip' + (tone ? ' ' + tone : ''), onclick: go },
     icon(name, 16), h('span', { class: 'cp' }, primary), secondary == null ? null : h('span', { class: 'cs' }, secondary));
 }
 function jumpTo(sel) {
-  const go = () => {
-    const el = $(sel);
-    if (!el) return;
-    el.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'center' });
-  };
-  if (location.hash === '#network' || location.hash === '#fleet') {
-    history.pushState(null, '', location.pathname);
-    showView();
-    requestAnimationFrame(go);
-  } else go();
+  const pane = sel === '#feedsec' ? 'activity' : sel === '.wx' || sel === '.cal' || sel === '.stat' || sel === '.presence' ? 'day' : 'house';
+  openPane(pane, sel);
 }
 function nextCue(cal) {
   if (!cal?.events?.length) return null;
@@ -956,13 +984,15 @@ function nextCue(cal) {
     const day = calDay(e.start);
     return day === 'Today' || (day === 'Tomorrow' && new Date().getHours() >= 16);
   });
-  const e = chore || upcoming.find(ev => {
+  const soon = upcoming.find(ev => {
     if (ev.allDay) return false;
     const start = new Date(ev.start) - now;
     return start < 12 * 3600e3 && start > -3600e3;
   });
+  const e = chore || soon || upcoming[0];
   if (!e) return null;
-  const when = e.allDay ? calDay(e.start).toLowerCase() : clock(e.start);
+  const day = calDay(e.start);
+  const when = e.allDay ? day.toLowerCase() : (day === 'Today' ? clock(e.start) : day + ' ' + clock(e.start));
   return { title: e.title, when, chore: !!e.chore };
 }
 function printerProblem(p) {
@@ -1557,6 +1587,7 @@ document.addEventListener('visibilitychange', () => {
 // ---------- activity ----------
 let events = []; // newest first
 let filter = localStorage.getItem('feedFilter') || 'key';
+let grouped = localStorage.getItem('feedGrouped') !== 'each';
 const KEY = new Set(['chime', 'person', 'clip', 'opened', 'closed', 'done', 'reminder', 'internet', 'network', 'mesh', 'fridge', 'fleet']);
 const ICON = { chime: 'bell', person: 'person', motion: 'motion', sound: 'sound', clip: 'clip', opened: 'up', closed: 'down', done: 'washer', reminder: 'bell', internet: 'globe', network: 'wifi', mesh: 'wifi', fridge: 'fridge', fleet: 'cloud', signin: 'key' };
 const label = ev => ({ chime: 'Doorbell', person: 'Person', motion: 'Motion', sound: 'Sound', clip: 'Clip', opened: 'Opened', closed: 'Closed', done: 'Laundry done', reminder: 'Reminder', internet: 'Internet', network: 'Network', mesh: 'Wi-Fi mesh', fridge: 'Fridge', fleet: 'Fleet', signin: 'Signed in' })[ev.kind] || ev.kind;
@@ -1631,6 +1662,7 @@ function routineGroup(g) {
   return !!g.place && g.events.every(e => MEDIA_KINDS.has(e.kind) && e.kind !== 'chime');
 }
 function presentFeed(groups) {
+  if (!grouped) return groups.map(g => ({ t: new Date(g.events[0].time).getTime(), groups: [g] }));
   const cutoff = Date.now() - QUIET_AFTER;
   const laundryAfter = Date.now() - 30 * 60 * 1000;
   const items = [];
@@ -1761,14 +1793,24 @@ function openMedia(ev) {
 $('#lightbox').addEventListener('click', e => { if (e.target.tagName !== 'VIDEO') e.currentTarget.close(); });
 $('#lightbox').addEventListener('close', () => $('#lightbox').replaceChildren());
 
-$$('#feedsec .chips button').forEach(b => {
+$$('#feedfilter button').forEach(b => {
   b.classList.toggle('on', b.dataset.f === filter);
   b.addEventListener('click', () => {
     filter = b.dataset.f; localStorage.setItem('feedFilter', filter);
-    $$('#feedsec .chips button').forEach(x => x.classList.toggle('on', x === b));
+    $$('#feedfilter button').forEach(x => x.classList.toggle('on', x.dataset.f === filter));
     renderFeed();
   });
 });
+$$('#feedgroup button').forEach(b => {
+  b.classList.toggle('on', (b.dataset.g === 'grouped') === grouped);
+  b.addEventListener('click', () => {
+    grouped = b.dataset.g === 'grouped';
+    localStorage.setItem('feedGrouped', grouped ? 'grouped' : 'each');
+    $$('#feedgroup button').forEach(x => x.classList.toggle('on', (x.dataset.g === 'grouped') === grouped));
+    renderFeed();
+  });
+});
+$$('.hometabs button').forEach(b => b.addEventListener('click', () => showPane(b.dataset.pane)));
 
 async function reloadEvents() {
   try { [events] = await Promise.all([fetch('/api/events').then(r => r.json()), loadSnaps()]); } catch { return; }
@@ -2268,6 +2310,7 @@ function syncHeader() {
   dressNav();
   if (window.ResizeObserver) new ResizeObserver(syncHeader).observe($('header'));
   syncHeader();
+  showPane(homePane);
   showView();
   if (!CAPTURE) initPush();
   await reloadEvents();
