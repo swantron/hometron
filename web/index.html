@@ -60,7 +60,7 @@
   .card.laundry.active { box-shadow:inset 3px 0 0 var(--accent); }
   .card.garage.open { box-shadow:inset 3px 0 0 var(--warn); }
   .card.bad { box-shadow:inset 3px 0 0 var(--bad); }
-  #quick, #camsec, #glance, #feedsec, .garage, .thermo, .laundry, .wx, .cal, .stat { scroll-margin-top:calc(var(--header-h) + 12px); }
+  #quick, #camsec, #glance, #feedsec, #places, .garage, .thermo, .laundry, .wx, .cal, .stat { scroll-margin-top:calc(var(--header-h) + 12px); }
   .dim { color:var(--dim); font-size:12px; }
   button { background:#26303b; color:var(--text); border:1px solid var(--line); border-radius:8px; padding:8px 14px; font:inherit; cursor:pointer; touch-action:manipulation; }
   button:hover { border-color:var(--accent); }
@@ -207,6 +207,16 @@
   .chips button.on { background:#2c3846; color:var(--text); border-color:transparent; }
   /* overflow stays visible so the day labels can stick under the tabs.
      .card sets overflow:hidden, which would trap them inside the list. */
+  .places { display:grid; grid-template-columns:1fr; gap:8px; margin-bottom:12px; }
+  @media (min-width:560px) { .places { grid-template-columns:1fr 1fr; } }
+  @media (min-width:1000px) { .places { grid-template-columns:1fr 1fr 1fr; } }
+  .places .place { display:flex; gap:12px; align-items:center; text-align:left; width:100%; min-height:72px; padding:10px 12px; border-radius:14px; background:var(--card); }
+  .places .place .nm { display:block; color:var(--dim); font-size:12px; }
+  .places .place .fact { display:block; font-weight:600; }
+  .places .place.warn .fact { color:var(--warn); }
+  .places .place .sub { display:block; color:var(--dim); font-size:13px; }
+  .places .mark { width:72px; height:44px; flex:none; border-radius:8px; overflow:hidden; background:#222a33; display:grid; place-items:center; }
+  .places .mark img { width:100%; height:100%; object-fit:cover; display:block; }
   .feed { display:flex; flex-direction:column; gap:6px; padding:8px; overflow:visible; }
   .feed > .day:first-child { border-radius:12px 12px 0 0; }
   @media (max-width:640px) {
@@ -275,6 +285,9 @@
     #toast { bottom:calc(76px + env(safe-area-inset-bottom)); }
   }
   #netview { padding:16px; max-width:1600px; margin:0 auto; }
+  #netdevices { margin-top:4px; }
+  #netdevices > summary { cursor:pointer; font-weight:600; padding:10px 2px; }
+  #netdevices > summary:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
   #fleetview { padding:16px; max-width:1600px; margin:0 auto; display:flex; flex-direction:column; gap:12px; }
   #fleetview h2 { margin:8px 0 0; scroll-margin-top:calc(var(--header-h) + 52px); }
   .jumps { display:flex; gap:6px; flex-wrap:wrap; position:sticky; top:calc(var(--header-h) + 4px); z-index:4; background:var(--bg); padding:2px 0 8px; }
@@ -340,6 +353,7 @@
   <div id="pane-activity">
   <section id="feedsec">
     <h2>Activity <span class="chips" id="feedfilter"><button data-f="key" class="on">Important</button><button data-f="all">All</button></span><span class="chips" id="feedgroup"><button data-g="grouped">Grouped</button><button data-g="each">Each</button></span></h2>
+    <div id="places" class="places"></div>
     <div id="digest" class="digest" hidden></div>
     <div class="card feed" id="feed"><div class="empty">No events yet.</div></div>
   </section>
@@ -349,15 +363,17 @@
 <div id="netview" hidden>
   <div id="nethealth"></div>
   <div id="presence"></div>
-  <h2>Devices on this network</h2>
-  <div class="netbar">
-    <div id="netsum" class="dim">Scanning…</div>
-    <button id="rescan">Scan again</button>
-  </div>
-  <div id="nethint"></div>
-  <div class="card"><table class="net"><thead><tr><th>Device</th><th>IP</th><th class="mac">MAC</th><th>Seen</th></tr></thead><tbody id="nethosts"></tbody></table></div>
-  <h2 style="margin-top:18px">Not answering now <span class="dim" style="text-transform:none;letter-spacing:0">seen in the last 14 days</span></h2>
-  <div class="card"><table class="net"><tbody id="netgone"></tbody></table></div>
+  <details id="netdevices">
+    <summary>All devices</summary>
+    <div class="netbar">
+      <div id="netsum" class="dim">Scanning…</div>
+      <button id="rescan">Scan again</button>
+    </div>
+    <div id="nethint"></div>
+    <div class="card"><table class="net"><thead><tr><th>Device</th><th>IP</th><th class="mac">MAC</th><th>Seen</th></tr></thead><tbody id="nethosts"></tbody></table></div>
+    <h2 style="margin-top:18px">Not answering now <span class="dim" style="text-transform:none;letter-spacing:0">seen in the last 14 days</span></h2>
+    <div class="card"><table class="net"><tbody id="netgone"></tbody></table></div>
+  </details>
 </div>
 <div id="fleetview" hidden></div><dialog id="lightbox"></dialog>
 <dialog id="namer" class="sheet">
@@ -465,7 +481,7 @@ async function loadDevices() {
     devices = await r.json();
     $('#status').textContent = '';
   } catch (e) { $('#status').textContent = 'offline'; toast('Could not load devices: ' + e.message); return; }
-  renderQuick(); renderCams();
+  renderQuick(); renderCams(); renderFeed();
   if (lastScan && location.hash === '#network') renderNetwork(lastScan);
 }
 
@@ -923,7 +939,7 @@ function renderNow() {
   if (recent) {
     const tone = recent.kind === 'chime' || recent.kind === 'reminder' ? 'warn' : '';
     const chip = nowChip(ICON[recent.kind] || 'dot', tone, label(recent),
-      h('span', {}, recent.device + ' · ', h('span', { 'data-ago': recent.time }, ago(recent.time))), () => openPane('activity', '#feedsec'));
+      h('span', {}, recent.device + ' · ', h('span', { 'data-ago': recent.time }, ago(recent.time))), () => { selectPlace(eventPlace(recent)); openPane('activity', '#places'); });
     (tone ? needs : facts).push(chip);
   }
 
@@ -1605,6 +1621,18 @@ function upsertEvent(ev) {
 const MEDIA_KINDS = new Set(['person', 'chime', 'motion', 'sound', 'clip']);
 const KIND_RANK = { chime: 0, person: 1, clip: 2, motion: 3, sound: 4 };
 const placeOf = device => device.replace(/\s+(camera|doorbell|cam)$/i, '').trim() || device;
+// Rooms, machines, and the network each get one tile. The ledger is what you see after choosing one.
+function eventPlace(e) {
+  if (e.kind === 'done') return 'Laundry';
+  if (e.kind === 'fridge' || e.kind === 'signin') return 'Fridge';
+  if (e.kind === 'mesh' || e.kind === 'network') return 'Wi-Fi';
+  if (e.kind === 'internet') return 'Internet';
+  if (e.kind === 'reminder') return 'Reminders';
+  if (e.kind === 'fleet') return 'Fleet';
+  if (MEDIA_KINDS.has(e.kind) || e.kind === 'opened' || e.kind === 'closed') return placeOf(e.device);
+  return 'House';
+}
+let placeFocus = localStorage.getItem('feedPlace');
 
 // A person at the door trips the doorbell and the camera together, often more than once.
 // Show that as one row. The stored events stay separate, so alerts are unchanged.
@@ -1704,7 +1732,7 @@ function todayPlaces() {
   for (const e of events) {
     if (e.kind !== 'person' && e.kind !== 'chime') continue;
     if (new Date(e.time) < start) continue;
-    const p = e.kind === 'chime' ? 'Doorbell' : placeOf(e.device);
+    const p = placeOf(e.device);
     by.set(p, (by.get(p) || 0) + (e.count || 1));
   }
   return [...by.entries()].map(([place, n]) => ({ place, n })).sort((a, b) => b.n - a.n);
@@ -1731,18 +1759,163 @@ function renderDigest() {
   el.replaceChildren(bits.length ? h('span', {}, h('b', {}, 'Today '), bits.join(' · ')) : '');
   el.hidden = bits.length === 0;
 }
+const clipText = (s, n) => !s ? '' : s.length <= n ? s : s.slice(0, n - 1).trimEnd() + '…';
+function laundryLive() {
+  const machines = devices.filter(d => d.kind === 'laundry');
+  if (!machines.length) return null;
+  const active = machines.find(d => d.active);
+  if (active) {
+    const left = active.remainMin != null ? (active.remainMin >= 60 ? `${Math.floor(active.remainMin / 60)}h ${active.remainMin % 60}m left` : `${active.remainMin}m left`) : active.run;
+    return { fact: active.label + ' running', sub: left, tone: '' };
+  }
+  const waiting = machines.find(d => d.waitSince && !d.active);
+  if (waiting) return { fact: 'Load waiting', sub: 'done ' + ago(waiting.waitSince), tone: 'warn' };
+  const finished = machines.map(d => ({ d, e: lastEvent(d.id, ['done']) })).filter(x => x.e).sort((a, b) => new Date(b.e.time) - new Date(a.e.time))[0];
+  const week = weekLaundry();
+  const sub = week ? `washer ${week.washer} · dryer ${week.dryer} this week` : 'Off';
+  if (finished) {
+    const which = finished.d.room === 'dryer' ? 'Dryer' : 'Washer';
+    return { fact: which + ' finished ' + ago(finished.e.time), sub, tone: '' };
+  }
+  return { fact: 'Off', sub, tone: '' };
+}
+function fridgeLive() {
+  const f = devices.find(d => d.kind === 'fridge');
+  if (!f) return null;
+  if (f.run === 'signin' || f.run === 'signing-in' || f.run === 'needs-signin') return { fact: 'Sign-in expired', sub: 'SmartThings', tone: 'warn' };
+  if (f.problem) return { fact: 'Needs a look', sub: f.problem, tone: 'bad' };
+  const open = (f.parts || []).filter(p => p.open);
+  if (open.length) return { fact: 'Door open', sub: open.map(p => p.name).join(', '), tone: 'warn' };
+  return { fact: 'Closed', sub: f.label || '', tone: '' };
+}
+function todayCount(name) {
+  const start = new Date(); start.setHours(0, 0, 0, 0);
+  let n = 0;
+  for (const e of events) {
+    if ((e.kind !== 'person' && e.kind !== 'chime') || new Date(e.time) < start) continue;
+    if (placeOf(e.device) === name) n += e.count || 1;
+  }
+  return n;
+}
+function placeStill(name) {
+  const cams = devices.filter(d => (d.kind === 'camera' || d.kind === 'doorbell') && placeOf(d.label || '') === name);
+  let best = null;
+  for (const c of cams) {
+    const s = stillFor(c.id);
+    if (s && !s.video && (!best || new Date(s.time) > new Date(best.time))) best = s;
+  }
+  return best;
+}
+function decoratePlace(p) {
+  const latest = p.events[0];
+  p.latest = latest ? latest.time : 0;
+  p.icon = 'camera';
+  const garage = devices.find(d => d.kind === 'garage' && placeOf(d.label || 'Garage') === p.name);
+  if (p.name === 'Laundry') {
+    const live = laundryLive();
+    if (live) Object.assign(p, live, { icon: 'washer' });
+    else { p.fact = latest ? 'Laundry' : 'Off'; p.sub = latest ? ago(latest.time) : ''; p.icon = 'washer'; }
+    return;
+  }
+  if (p.name === 'Fridge') {
+    const live = fridgeLive();
+    if (live) Object.assign(p, live, { icon: 'fridge' });
+    else { p.fact = 'Fridge'; p.sub = latest ? ago(latest.time) : ''; p.icon = 'fridge'; }
+    return;
+  }
+  if (p.name === 'Wi-Fi' || p.name === 'Internet') {
+    p.icon = p.name === 'Internet' ? 'globe' : 'wifi';
+    p.fact = clipText(latest?.device || p.name, 42);
+    p.sub = latest ? ago(latest.time) : '';
+    p.tone = latest && !/healthy/i.test(latest.device || '') && /struggl|drop|down|can't reach/i.test(latest.device || '') ? 'warn' : '';
+    return;
+  }
+  if (p.name === 'Reminders') { p.icon = 'bell'; p.fact = clipText(latest?.device || 'Reminder', 42); p.sub = latest ? ago(latest.time) : ''; p.tone = 'warn'; return; }
+  if (p.name === 'Fleet') { p.icon = 'cloud'; p.fact = clipText(latest?.device || 'Fleet', 42); p.sub = latest ? ago(latest.time) : ''; return; }
+  const today = todayCount(p.name);
+  if (garage?.noSensor) {
+    p.icon = 'up';
+    p.fact = 'Tap twice';
+    p.sub = today ? today + ' today' : latest ? label(latest) + ' ' + ago(latest.time) : 'No door sensor';
+    return;
+  }
+  if (garage?.door === 'open') {
+    p.icon = 'up'; p.fact = 'Open'; p.sub = garage.label || ''; p.tone = 'warn';
+    return;
+  }
+  if (today) { p.fact = today + ' today'; p.sub = latest ? label(latest) + ' ' + ago(latest.time) : ''; return; }
+  if (latest) { p.fact = label(latest); p.sub = ago(latest.time); return; }
+  const hidden = events.some(e => eventPlace(e) === p.name);
+  p.fact = 'Quiet';
+  p.sub = hidden ? 'More under All' : 'No recent activity';
+}
+function collectPlaces(shown) {
+  const by = new Map();
+  const ensure = name => {
+    if (!name) return null;
+    let p = by.get(name);
+    if (!p) { p = { name, events: [], icon: 'dot', fact: '', sub: '', tone: '' }; by.set(name, p); }
+    return p;
+  };
+  for (const e of shown) { const p = ensure(eventPlace(e)); if (p) p.events.push(e); }
+  for (const d of devices) {
+    if (d.kind === 'camera' || d.kind === 'doorbell') ensure(placeOf(d.label || ''));
+    if (d.kind === 'laundry') ensure('Laundry');
+    if (d.kind === 'fridge') ensure('Fridge');
+    if (d.kind === 'garage') ensure(placeOf(d.label || 'Garage'));
+  }
+  for (const p of by.values()) decoratePlace(p);
+  const rank = p => p.tone === 'bad' ? 0 : p.tone === 'warn' ? 1 : p.fact === 'Quiet' ? 3 : 2;
+  return [...by.values()].sort((a, b) => rank(a) - rank(b) || new Date(b.latest || 0) - new Date(a.latest || 0));
+}
+function resolveFocus(places) {
+  if (placeFocus === '*' || (placeFocus && places.some(p => p.name === placeFocus))) return placeFocus;
+  if (!events.length && !devices.length) return '*';
+  const pick = [...places].sort((a, b) => new Date(b.latest || 0) - new Date(a.latest || 0))[0];
+  placeFocus = pick ? pick.name : '*';
+  localStorage.setItem('feedPlace', placeFocus);
+  return placeFocus;
+}
+function selectPlace(name) {
+  placeFocus = name;
+  localStorage.setItem('feedPlace', name);
+  renderFeed();
+}
+function placeButton(p, on) {
+  const still = placeStill(p.name);
+  return h('button', { type: 'button', class: 'place' + (on ? ' on' : '') + (p.tone ? ' ' + p.tone : ''), 'aria-pressed': on ? 'true' : 'false', onclick: () => selectPlace(p.name) },
+    h('span', { class: 'mark' }, still ? h('img', { src: still.src, alt: '' }) : icon(p.icon, 18)),
+    h('span', {}, h('span', { class: 'nm' }, p.name), h('span', { class: 'fact' }, p.fact || p.name), p.sub ? h('span', { class: 'sub' }, p.sub) : null));
+}
+function renderPlaces(places, focus) {
+  const box = $('#places');
+  if (!box) return;
+  const tiles = places.map(p => placeButton(p, p.name === focus));
+  const n = events.filter(e => filter === 'all' || important(e)).length;
+  tiles.push(h('button', { type: 'button', class: 'place' + (focus === '*' ? ' on' : ''), 'aria-pressed': focus === '*' ? 'true' : 'false', onclick: () => selectPlace('*') },
+    h('span', { class: 'mark' }, icon('home', 18)),
+    h('span', {}, h('span', { class: 'nm' }, 'All places'), h('span', { class: 'fact' }, n ? n + ' events' : 'Full list'), h('span', { class: 'sub' }, 'The whole ledger'))));
+  box.replaceChildren(...tiles);
+}
 function renderFeed() {
-  renderDigest();
   const feed = $('#feed');
   const shown = events.filter(e => filter === 'all' || important(e));
-  if (!shown.length) {
-    feed.replaceChildren(h('div', { class: 'empty' }, filter === 'all' ? 'No events yet.' : 'Nothing important yet. Motion and sound are under All.'));
+  const places = collectPlaces(shown);
+  const focus = resolveFocus(places);
+  renderPlaces(places, focus);
+  if (focus === '*') renderDigest();
+  else { const el = $('#digest'); if (el) el.hidden = true; }
+  const forList = focus === '*' ? shown : shown.filter(e => eventPlace(e) === focus);
+  if (!forList.length) {
+    feed.replaceChildren(h('div', { class: 'empty' }, focus === '*'
+      ? (filter === 'all' ? 'No events yet.' : 'Nothing important yet. Motion and sound are under All.')
+      : 'Nothing recorded for ' + focus + (filter === 'all' ? '.' : '. Motion and sound are under All.')));
     renderNow();
     return;
   }
   const rows = []; let day = null;
   const at = feed.scrollTop;
-  for (const item of presentFeed(groupFeed(shown))) {
+  for (const item of presentFeed(groupFeed(forList))) {
     const d = dayOf(item.t);
     if (d !== day) { rows.push(h('div', { class: 'day' }, d)); day = d; }
     if (item.quiet) {
@@ -1957,7 +2130,9 @@ function renderPresence() {
   if (!box) return;
   const scan = presenceScan || lastScan;
   const card = presenceCard(scan);
-  box.replaceChildren(card || h('div', { class: 'dim', style: 'margin-bottom:12px' }, 'Name a phone or laptop to see who’s home. Tap Name on its row.'));
+  box.replaceChildren(card || h('div', { class: 'card presence' },
+    h('div', { class: 'hd' }, "Who's home"),
+    h('div', { class: 'd' }, h('div', { class: 'dim' }, 'Name a phone or laptop and mark it Home. Open the device list and tap Name.'))));
 }
 function hostRow(x, gone) {
   const routerish = !x.gateway && !x.self && ROUTERISH.test(x.vendor || '');
@@ -1984,6 +2159,8 @@ function renderNetwork(s) {
   lastScan = s;
   presenceScan = s;
   renderPresence();
+  const sum = $('#netdevices > summary');
+  if (sum && !s.error) sum.textContent = `${s.hosts.length} devices on the network`;
   if (s.error) { $('#netsum').textContent = 'Scan failed: ' + s.error; return; }
   const gw = s.hosts.find(x => x.gateway);
   $('#netsum').textContent = [`${s.hosts.length} devices on ${s.address} (${s.interface})`, `gateway ${s.gateway}` + (gw && gw.vendor ? ' · ' + gw.vendor : ''), `scanned ${ago(s.at)} in ${s.took}`].join(' · ');
@@ -2057,6 +2234,7 @@ $('#snapall').addEventListener('click', async e => {
 
 // ---------- fleet: sites, domains, cloud inventory ----------
 let fleetData = null;
+let showAllSites = false;
 async function loadFleet() {
   try { const r = await fetch('/api/fleet'); if (r.ok) fleetData = await r.json(); } catch { return; }
   renderFleet();
@@ -2163,7 +2341,10 @@ function renderFleet() {
   sections.push(['fleet-sites', 'Sites']);
   if ((inv.traffic || []).length) sections.push(['fleet-traffic', 'Traffic']);
   sections.push(['fleet-domains', 'Domains'], ['fleet-inventory', 'Inventory']);
-  kids.push(h('div', { class: 'jumps' }, sections.map(([id, name]) => h('button', { type: 'button', onclick: () => document.getElementById(id)?.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'start' }) }, name))));
+  kids.push(h('div', { class: 'jumps' }, sections.map(([id, name]) => h('button', { type: 'button', onclick: () => {
+    if (id === 'fleet-sites' && !down.length && !showAllSites) { showAllSites = true; renderFleet(); }
+    requestAnimationFrame(() => document.getElementById(id)?.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'start' }));
+  } }, name))));
 
   // Suggestions
   if (sugg.length) {
@@ -2174,8 +2355,10 @@ function renderFleet() {
   }
 
   // Sites
-  kids.push(h('h2', { id: 'fleet-sites' }, 'Sites ', h('span', { class: 'dim', style: 'text-transform:none;letter-spacing:0' }, 'checked every minute from home')),
-    h('div', { class: 'card' }, h('table', { class: 'net fleet' },
+  kids.push(h('h2', { id: 'fleet-sites' }, 'Sites ',
+    h('span', { class: 'dim', style: 'text-transform:none;letter-spacing:0' }, down.length ? 'checked every minute from home' : `all ${sites.length} up`),
+    down.length ? null : h('button', { type: 'button', class: 'tiny', style: 'margin-left:8px', onclick: () => { showAllSites = !showAllSites; renderFleet(); } }, showAllSites ? 'Hide list' : 'Show list')),
+    h('div', { class: 'card', hidden: !down.length && !showAllSites }, h('table', { class: 'net fleet' },
       h('thead', {}, h('tr', {}, ['Site', 'Last 24 hours', 'Up 24h / 7d', 'Speed', 'Runs on', 'Cert'].map(t => h('th', {}, t)))),
       h('tbody', {}, sites.map(s => h('tr', { class: s.up ? '' : 'down' },
         h('td', {}, h('a', { href: s.url, target: '_blank', rel: 'noopener' }, s.name),
