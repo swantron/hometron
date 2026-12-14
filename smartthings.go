@@ -57,6 +57,7 @@ type SmartThings struct {
 	browser   *stBrowser
 	needRenew bool
 	signingIn bool
+	signStep  string // where the sign-in tab is (stepSamsung, ...), while signing in or signed out
 	renewErr  error
 	lastTry   time.Time
 	aliveAt   time.Time // last keep-alive visit
@@ -145,6 +146,24 @@ func (st *SmartThings) maybeRenew(ctx context.Context, now time.Time) {
 	// Keep checking even after a failure: a blip clears itself, and a real sign-out keeps
 	// saying so. Two misses in a row before the card asks for a sign-in.
 	alive := !due && now.Sub(st.aliveAt) >= 10*time.Minute
+	signedOut, lastStep := errors.Is(st.renewErr, errNeedsSignIn), st.signStep
+	st.authMu.Unlock()
+	if signedOut && !alive {
+		// Signed out: watch the sign-in tab (cheap, it only lists tabs) so a sign-in made
+		// without the button, or after hometron restarted mid-way, is picked up right away
+		// instead of at the next 10-minute check.
+		step := st.browser.SignInStep(ctx)
+		if step == stepTokens && lastStep != stepTokens {
+			alive = true
+		}
+		lastStep = step
+	}
+	st.authMu.Lock()
+	if st.signingIn {
+		st.authMu.Unlock()
+		return
+	}
+	st.signStep = lastStep
 	if due {
 		st.lastTry = now
 	}
@@ -200,15 +219,15 @@ func (st *SmartThings) maybeRenew(ctx context.Context, now time.Time) {
 // No need to close anything afterwards: the browser stays running to keep the session.
 func (st *SmartThings) SignIn() error {
 	st.authMu.Lock()
-	if st.signingIn {
-		st.authMu.Unlock()
-		return errors.New("already waiting for a sign-in on the server")
-	}
+	waiting := st.signingIn
 	st.signingIn = true
 	st.authMu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	err := st.browser.ShowSignIn(ctx)
 	cancel()
+	if waiting {
+		return err // already watching for the sign-in: this just put the page back in front
+	}
 	if err != nil {
 		st.authMu.Lock()
 		st.signingIn = false
@@ -220,13 +239,21 @@ func (st *SmartThings) SignIn() error {
 		for time.Now().Before(deadline) {
 			time.Sleep(15 * time.Second)
 			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+			step := st.browser.SignInStep(ctx)
+			st.authMu.Lock()
+			st.signStep = step
+			st.authMu.Unlock()
+			if step == stepSamsung || step == stepConsent {
+				cancel()
+				continue // still signing in: leave Samsung's pages alone until it's done
+			}
 			alive, err := st.browser.KeepAlive(ctx)
 			cancel()
 			if err == nil {
 				log.Printf("smartthings: signed in")
 				st.authMu.Lock()
-				st.signingIn, st.needRenew, st.renewErr = false, true, nil
-				st.alive = alive
+				st.signingIn, st.needRenew, st.renewErr, st.signStep = false, true, nil, ""
+				st.alive, st.aliveMiss = alive, 0
 				st.authMu.Unlock()
 				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 				st.maybeRenew(ctx, time.Now())
@@ -695,13 +722,12 @@ type FridgePart struct {
 func (st *SmartThings) Devices(ctx context.Context) ([]deviceView, error) {
 	connected := st.Connected() // before st.mu: a refresh in progress holds authMu
 	st.authMu.Lock()
-	renewErr, signingIn, auto, renewedAt := st.renewErr, st.signingIn, st.cfg.Auto, st.cfg.RenewedAt
+	renewErr, signingIn, auto, renewedAt, step := st.renewErr, st.signingIn, st.cfg.Auto, st.cfg.RenewedAt, st.signStep
 	st.authMu.Unlock()
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	if signingIn {
-		return []deviceView{{ID: "st:signin", Kind: "fridge", Label: "SmartThings", Run: "signing-in",
-			Problem: "Sign in in the Chrome window on the server (Screen Sharing). Leave Chrome open afterwards: hometron notices the sign-in by itself."}}, nil
+		return []deviceView{{ID: "st:signin", Kind: "fridge", Label: "SmartThings", Run: "signing-in", Problem: signInWords(step)}}, nil
 	}
 	if auto && errors.Is(renewErr, errNeedsSignIn) && len(st.fridges) == 0 {
 		return []deviceView{{ID: "st:signin", Kind: "fridge", Label: "SmartThings", Run: "signin", Problem: "SmartThings sign-in expired"}}, nil
@@ -754,6 +780,19 @@ func (st *SmartThings) Devices(ctx context.Context) ([]deviceView, error) {
 		out = append(out, v)
 	}
 	return out, nil
+}
+
+// signInWords is the waiting card's line for each step of signing in on the server.
+func signInWords(step string) string {
+	switch step {
+	case stepSamsung:
+		return "Step 1 of 2: sign in to Samsung in Chrome on the server."
+	case stepConsent:
+		return "Step 2 of 2: click Continue on the SmartThings page in Chrome on the server."
+	case stepTokens:
+		return "Signed in. Picking it up…"
+	}
+	return "Sign in to Samsung in Chrome on the server, then click Continue on the SmartThings page. Leave Chrome open afterwards."
 }
 
 func partOrder(c string) int {

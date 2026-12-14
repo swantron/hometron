@@ -308,7 +308,8 @@ type stBrowser struct {
 	headless           bool     // tests only: the real one needs a window to sign in
 	extra              []string // more Chrome flags
 
-	mu sync.Mutex // one task in the browser at a time
+	mu      sync.Mutex // one task in the browser at a time
+	signTab string     // the tab ShowSignIn put in front (guarded by mu)
 }
 
 // connect attaches to the running Chrome for this profile, starting it if asked.
@@ -534,7 +535,9 @@ func (b *stBrowser) Renew(ctx context.Context) (string, error) {
 }
 
 // ShowSignIn starts the browser if needed and puts the tokens page in front, for someone
-// to sign in over Screen Sharing.
+// to sign in over Screen Sharing. It reuses the tab from last time (any tab already on
+// SmartThings' or Samsung's account pages) and closes the other such tabs, so repeated
+// presses don't pile up tabs.
 func (b *stBrowser) ShowSignIn(ctx context.Context) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -543,11 +546,136 @@ func (b *stBrowser) ShowSignIn(ctx context.Context) error {
 		return err
 	}
 	defer c.disconnect()
-	tab, _, err := c.openPage(ctx, b.base+"/tokens", false)
-	if err == nil && tab != "" {
-		c.call(ctx, "", "Target.activateTarget", map[string]any{"targetId": tab}, nil)
+	pages, _ := c.pages(ctx)
+	keep := ""
+	for _, p := range pages {
+		if p.ID == b.signTab && b.accountPage(p.URL) {
+			keep = p.ID
+		}
 	}
-	return err
+	for _, p := range pages {
+		if keep == "" && (b.accountPage(p.URL) || p.URL == "about:blank") {
+			keep = p.ID
+		}
+	}
+	for _, p := range pages {
+		if p.ID != keep && b.accountPage(p.URL) {
+			c.closeTab(p.ID)
+		}
+	}
+	if keep == "" {
+		tab, _, err := c.openPage(ctx, b.base+"/tokens", false)
+		if err != nil {
+			return err
+		}
+		keep = tab
+	} else {
+		var a struct {
+			SessionID string `json:"sessionId"`
+		}
+		if err := c.call(ctx, "", "Target.attachToTarget", map[string]any{"targetId": keep, "flatten": true}, &a); err != nil {
+			return err
+		}
+		if err := c.call(ctx, a.SessionID, "Page.navigate", map[string]any{"url": b.base + "/tokens"}, nil); err != nil {
+			return err
+		}
+	}
+	b.signTab = keep
+	c.call(ctx, "", "Target.activateTarget", map[string]any{"targetId": keep}, nil)
+	return nil
+}
+
+// Sign-in steps, as SignInStep reports them.
+const (
+	stepSamsung = "samsung" // Samsung's sign-in page
+	stepConsent = "consent" // SmartThings' welcome page with its Continue button
+	stepTokens  = "tokens"  // signed in: the tokens page
+)
+
+// SignInStep says where the sign-in tab is: one of the steps above, or "" when it can't
+// tell (no browser, no such tab, somewhere else). It only lists the tabs, so it's cheap
+// and doesn't wait for a task in the browser to finish.
+func (b *stBrowser) SignInStep(ctx context.Context) string {
+	b.mu.Lock()
+	want := b.signTab
+	b.mu.Unlock()
+	c, err := b.connect(ctx, false)
+	if err != nil {
+		return ""
+	}
+	defer c.disconnect()
+	pages, err := c.pages(ctx)
+	if err != nil {
+		return ""
+	}
+	url := ""
+	for _, p := range pages {
+		if p.ID == want {
+			url = p.URL
+		}
+	}
+	if url == "" { // hometron restarted since the tab was shown: any account tab will do
+		for _, p := range pages {
+			if url == "" && b.accountPage(p.URL) {
+				url = p.URL
+			}
+		}
+	}
+	return b.step(url)
+}
+
+func (b *stBrowser) step(u string) string {
+	p, err := url.Parse(u)
+	if err != nil || p.Host == "" {
+		return ""
+	}
+	base, _ := url.Parse(b.base)
+	switch {
+	case strings.HasSuffix(p.Host, "account.samsung.com"):
+		return stepSamsung
+	case p.Host != base.Host:
+		return ""
+	case strings.HasPrefix(p.Path, "/consent"):
+		return stepConsent
+	case strings.HasPrefix(p.Path, "/tokens"):
+		return stepTokens
+	}
+	return ""
+}
+
+// accountPage: a tab on SmartThings' or Samsung's account pages (part of signing in).
+func (b *stBrowser) accountPage(u string) bool {
+	p, err := url.Parse(u)
+	if err != nil {
+		return false
+	}
+	base, _ := url.Parse(b.base)
+	return p.Host != "" && (p.Host == base.Host || strings.HasSuffix(p.Host, "account.samsung.com"))
+}
+
+type cdpPage struct {
+	ID  string `json:"targetId"`
+	URL string `json:"url"`
+}
+
+// pages lists the browser's open tabs.
+func (c *cdp) pages(ctx context.Context) ([]cdpPage, error) {
+	var r struct {
+		TargetInfos []struct {
+			cdpPage
+			Type string `json:"type"`
+		} `json:"targetInfos"`
+	}
+	if err := c.call(ctx, "", "Target.getTargets", map[string]any{}, &r); err != nil {
+		return nil, err
+	}
+	var out []cdpPage
+	for _, t := range r.TargetInfos {
+		if t.Type == "page" {
+			out = append(out, t.cdpPage)
+		}
+	}
+	return out, nil
 }
 
 // Quit closes the session browser (tests).

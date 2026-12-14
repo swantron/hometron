@@ -113,6 +113,16 @@ func TestRenewPATWithChrome(t *testing.T) {
 	if err := b.ShowSignIn(ctx); err != nil {
 		t.Fatal(err)
 	}
+	// Pressing Sign in again reuses the tab instead of opening another.
+	if err := b.ShowSignIn(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if n := accountTabs(t, b); n != 1 {
+		t.Errorf("%d account tabs after two sign-in presses", n)
+	}
+	if s := b.SignInStep(ctx); s != "" {
+		t.Errorf("step on the login page = %q", s)
+	}
 	if _, err := b.KeepAlive(ctx); !errors.Is(err, errNeedsSignIn) {
 		t.Fatalf("before signing in: %v", err)
 	}
@@ -126,6 +136,12 @@ func TestRenewPATWithChrome(t *testing.T) {
 	c.disconnect()
 	if a, err := b.KeepAlive(ctx); err != nil || !a.Renewed {
 		t.Fatalf("after signing in: %+v, %v", a, err)
+	}
+	if err := b.ShowSignIn(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if s := b.SignInStep(ctx); s != stepTokens {
+		t.Errorf("step once signed in = %q", s)
 	}
 	// Samsung's side lapses: the session still works for now, but the round trip says so.
 	f.mu.Lock()
@@ -151,5 +167,36 @@ func TestRenewPATWithChrome(t *testing.T) {
 	// The person's own token stays; only hometron's previous one was deleted.
 	if strings.Join(keys, ",") != "mine,k2" {
 		t.Errorf("tokens left = %v", keys)
+	}
+}
+
+func accountTabs(t *testing.T, b *stBrowser) int {
+	c, err := b.connect(context.Background(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.disconnect()
+	pages, _ := c.pages(context.Background())
+	n := 0
+	for _, p := range pages {
+		if b.accountPage(p.URL) {
+			n++
+		}
+	}
+	return n
+}
+
+func TestSignInStep(t *testing.T) {
+	b := &stBrowser{base: "https://account.smartthings.com"}
+	for u, want := range map[string]string{
+		"https://account.samsung.com/iam/oauth2/authorize?x=1": stepSamsung,
+		"https://account.smartthings.com/consent/agreement":    stepConsent,
+		"https://account.smartthings.com/tokens":               stepTokens,
+		"https://account.smartthings.com/login-redirect":       "",
+		"about:blank": "",
+	} {
+		if got := b.step(u); got != want {
+			t.Errorf("step(%q) = %q, want %q", u, got, want)
+		}
 	}
 }

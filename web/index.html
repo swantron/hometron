@@ -512,17 +512,36 @@ function renderQuick() {
   renderNow();
 }
 
+// stSignIn puts Samsung's sign-in in front in Chrome on the server (or back in front, if
+// it's already waiting) and switches the card to the step-by-step view.
+async function stSignIn(e) {
+  e?.preventDefault?.();
+  if (e?.target) e.target.disabled = true;
+  try { await postJSON('/api/smartthings/signin', {}); toastOK('Samsung’s sign-in is up in Chrome on the server. Connect with Screen Sharing, sign in, then click Continue.'); }
+  catch (err) { toast(err.message); }
+  loadDevices();
+}
+// screenShareLink: on a Mac, a link that opens Screen Sharing to the server; elsewhere a hint.
+function screenShareLink() {
+  return /Mac/.test(navigator.platform) && !/iPhone|iPad/.test(navigator.userAgent)
+    ? h('a', { href: 'vnc://' + location.hostname, style: 'color:var(--accent)' }, 'Open Screen Sharing')
+    : h('span', {}, 'Use Screen Sharing from a Mac');
+}
+// signInSoon: the fridge's token runs out within 6 hours (or when, isn't known), so it's
+// worth a chip up top. Samsung's sign-in lapses a couple of hours after each sign-in, so
+// "needs a sign-in" is true most of the day; it only matters near the end.
+const signInSoon = f => f.run === 'needs-signin' && (!f.signInBy || new Date(f.signInBy) - Date.now() < 6 * 3600e3);
+const byWhen = t => (new Date(t).toDateString() === new Date().toDateString() ? '' : 'tomorrow ') + clock(t);
+let stWatch = null; // refreshes the card while a sign-in is under way, so the step updates
 function fridgeCard(f) {
+  if (f.run === 'signing-in' && !stWatch) stWatch = setInterval(loadDevices, 5000);
+  if (f.run !== 'signing-in' && stWatch) { clearInterval(stWatch); stWatch = null; }
   if (f.run === 'signin' || f.run === 'signing-in') return h('div', { class: 'card laundry wait', 'data-id': f.id },
     h('div', { class: 'glyph' }, icon('fridge', 22)),
-    h('div', { class: 'grow' }, h('div', { class: 'state', style: 'color:var(--warn)' }, f.run === 'signin' ? 'Fridge sign-in expired' : 'Waiting for sign-in'),
-      h('div', { class: 'dim' }, f.run === 'signin' ? 'Sign in on the server, over Screen Sharing.' : f.problem)),
-    f.run === 'signin' ? h('button', { onclick: async e => {
-      e.target.disabled = true;
-      try { await postJSON('/api/smartthings/signin', {}); toastOK('Chrome is open on the server: connect with Screen Sharing to sign in.'); }
-      catch (err) { toast(err.message); }
-      loadDevices();
-    } }, 'Sign in') : null);
+    h('div', { class: 'grow' }, h('div', { class: 'state', style: 'color:var(--warn)' }, f.run === 'signin' ? 'Fridge sign-in expired' : 'Signing in on the server'),
+      h('div', { class: 'dim' }, f.run === 'signin' ? 'Sign in to Samsung on the server, then click Continue. Good for 24 hours.' : f.problem),
+      h('div', { class: 'dim', style: 'margin-top:4px' }, screenShareLink())),
+    h('button', { onclick: stSignIn, title: f.run === 'signin' ? '' : 'Bring the sign-in page back to the front on the server' }, f.run === 'signin' ? 'Sign in' : 'Show again'));
   if (f.run === 'connect') return h('div', { class: 'card laundry', 'data-id': f.id },
     h('div', { class: 'glyph' }, icon('fridge', 22)),
     h('div', { class: 'grow' }, h('div', { class: 'state' }, 'Fridge'), h('div', { class: 'dim' }, 'Sign in to SmartThings once to connect it')),
@@ -539,15 +558,10 @@ function fridgeCard(f) {
         open.length ? open.map(p => `${p.name} door open${p.openMin ? ' ' + p.openMin + 'm' : ''}`).join(', ') : temps || f.label)),
       h('div', { class: 'dim' }, open.length ? temps : f.label, extra ? ' · ' + extra : '', f.online === false && !f.problem ? ' · not reporting' : ''),
       f.problem ? h('div', { class: 'dim', style: 'color:var(--bad)' }, f.problem) : null,
-      f.run === 'needs-signin' ? h('div', { class: 'dim', style: 'color:var(--warn);margin-top:4px' },
-        f.signInBy ? `Fridge data stops ${new Date(f.signInBy).toDateString() === new Date().toDateString() ? '' : 'tomorrow '}at ${clock(f.signInBy)} unless someone signs in to SmartThings on the server. `
-          : 'Token renewal needs a SmartThings sign-in on the server. ',
-        h('a', { href: '#', style: 'color:var(--accent)', onclick: async e => {
-          e.preventDefault();
-          try { await postJSON('/api/smartthings/signin', {}); toastOK('Chrome is open on the server: connect with Screen Sharing to sign in.'); }
-          catch (err) { toast(err.message); }
-          loadDevices();
-        } }, 'Sign in')) : null));
+      f.run === 'needs-signin' ? h('div', { class: 'dim', style: (signInSoon(f) ? 'color:var(--warn);' : '') + 'margin-top:4px' },
+        f.signInBy ? `Fridge data stops ${byWhen(f.signInBy).replace(/^(tomorrow )?/, '$1at ')} unless someone signs in to Samsung on the server. `
+          : 'Token renewal needs a Samsung sign-in on the server. ',
+        h('a', { href: '#', style: 'color:var(--accent)', onclick: stSignIn }, 'Sign in')) : null));
 }
 
 function laundryCard(l) {
@@ -920,7 +934,8 @@ function renderNow() {
   }
   for (const f of devices.filter(d => d.kind === 'fridge')) {
     const go = () => openPane('house', `[data-id="${CSS.escape(f.id)}"]`);
-    if (f.run === 'signin' || f.run === 'needs-signin' || f.run === 'signing-in') needs.push(nowChip('fridge', 'warn', 'Fridge', 'sign in', go));
+    if (f.run === 'signin' || f.run === 'signing-in') needs.push(nowChip('fridge', 'warn', 'Fridge', f.run === 'signing-in' ? 'signing in' : 'sign in', go));
+    else if (signInSoon(f)) needs.push(nowChip('fridge', 'warn', 'Fridge', f.signInBy ? 'sign in by ' + byWhen(f.signInBy) : 'sign in soon', go));
     else if (f.problem) needs.push(nowChip('fridge', 'bad', 'Fridge', 'needs a look', go));
     else {
       const open = (f.parts || []).filter(p => p.open);
@@ -1782,7 +1797,9 @@ function laundryLive() {
 function fridgeLive() {
   const f = devices.find(d => d.kind === 'fridge');
   if (!f) return null;
-  if (f.run === 'signin' || f.run === 'signing-in' || f.run === 'needs-signin') return { fact: 'Sign-in expired', sub: 'SmartThings', tone: 'warn' };
+  if (f.run === 'signin') return { fact: 'Sign-in expired', sub: 'SmartThings', tone: 'warn' };
+  if (f.run === 'signing-in') return { fact: 'Signing in', sub: 'on the server', tone: 'warn' };
+  if (signInSoon(f)) return { fact: f.signInBy ? 'Sign in by ' + byWhen(f.signInBy) : 'Sign in soon', sub: 'SmartThings', tone: 'warn' };
   if (f.problem) return { fact: 'Needs a look', sub: f.problem, tone: 'bad' };
   const open = (f.parts || []).filter(p => p.open);
   if (open.length) return { fact: 'Door open', sub: open.map(p => p.name).join(', '), tone: 'warn' };
