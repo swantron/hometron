@@ -180,12 +180,45 @@ func (f *Fleet) Refresh() {
 func (f *Fleet) Inventory(ctx context.Context) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
+	f.mu.Lock()
+	last := f.inv // only Run calls Inventory, so nothing else changes f.inv meanwhile
+	f.mu.Unlock()
+
+	inv, failed := f.gather(ctx)
+	keepLastGood(&inv, last, failed)
+	sortResources(inv.Resources)
+	f.lookupDomains(ctx, inv.Resources)
+	inv.Traffic, inv.TrafficNote = f.traffic(ctx, inv.Resources)
+	if failed.gcp && !last.At.IsZero() {
+		inv.Traffic, inv.TrafficNote = last.Traffic, last.TrafficNote
+	}
+	inv.Suggestions = f.suggest(inv)
+	inv.Suggestions = append(inv.Suggestions, workspaceSuggestions(inv.Workspace, f.skip2SV())...)
+	if last.At.IsZero() || (len(inv.Errors) == 0 && len(last.Errors) == 0) {
+		f.diff(last, inv) // "new"/"gone" feed lines, only when both lists are complete
+	}
+
+	f.mu.Lock()
+	f.inv = inv
+	saved, _ := json.Marshal(fleetSaved{Inventory: inv, Domains: f.domains})
+	f.mu.Unlock()
+	os.WriteFile(f.invPath, saved, 0o600)
+	log.Printf("fleet: %d resources, %d projects, %d suggestions, %d errors", len(inv.Resources), len(inv.Projects), len(inv.Suggestions), len(inv.Errors))
+	for _, e := range inv.Errors {
+		log.Printf("fleet: %s", e)
+	}
+}
+
+// providerFailures says which providers failed outright this round (expired sign-in,
+// API down), as opposed to a few listings failing.
+type providerFailures struct{ do, gcp, ws bool }
+
+// gather asks DigitalOcean and Google (Cloud and Workspace) at the same time.
+func (f *Fleet) gather(ctx context.Context) (FleetInventory, providerFailures) {
 	inv := FleetInventory{At: time.Now()}
+	var failed providerFailures
 	var mu sync.Mutex
 	var wg sync.WaitGroup
-	// A provider that fails outright (expired sign-in, API down) keeps its last good
-	// resources below, so a bad morning doesn't empty the page or look like everything was deleted.
-	var doFailed, gcpFailed, wsFailed bool
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
@@ -199,7 +232,7 @@ func (f *Fleet) Inventory(ctx context.Context) {
 		inv.DOMonth, inv.DOInvoices = month, invs
 		if err != nil {
 			inv.Errors = append(inv.Errors, "DigitalOcean: "+err.Error())
-			doFailed = len(res) == 0
+			failed.do = len(res) == 0
 		}
 	}()
 	go func() {
@@ -221,72 +254,58 @@ func (f *Fleet) Inventory(ctx context.Context) {
 			inv.Errors = append(inv.Errors, "Google Workspace: "+shortErr(wsErr))
 		}
 		inv.Errors = append(inv.Errors, errs...)
-		gcpFailed = len(projects) == 0 && len(errs) > 0
-		wsFailed = ws == nil && wsErr != nil && wsErr != errScope
+		failed.gcp = len(projects) == 0 && len(errs) > 0
+		failed.ws = ws == nil && wsErr != nil && wsErr != errScope
 	}()
 	wg.Wait()
-	f.mu.Lock()
-	last := f.inv
-	f.mu.Unlock()
-	if !last.At.IsZero() {
-		stale := " (showing what it found " + last.At.Format("Jan 2 15:04") + ")"
-		keep := func(provider string) {
-			for _, r := range last.Resources {
-				if r.Provider == provider {
-					inv.Resources = append(inv.Resources, r)
-				}
+	return inv, failed
+}
+
+// keepLastGood puts back the last round's data for a provider that failed outright, so a
+// bad morning doesn't empty the page or look like everything was deleted. Its errors say
+// how old the data is.
+func keepLastGood(inv *FleetInventory, last FleetInventory, failed providerFailures) {
+	if last.At.IsZero() {
+		return
+	}
+	stale := " (showing what it found " + last.At.Format("Jan 2 15:04") + ")"
+	keep := func(provider string) {
+		for _, r := range last.Resources {
+			if r.Provider == provider {
+				inv.Resources = append(inv.Resources, r)
 			}
-			for i, e := range inv.Errors {
-				if strings.HasPrefix(e, provider) && !strings.HasSuffix(e, ")") {
-					inv.Errors[i] = e + stale
-				}
+		}
+		for i, e := range inv.Errors {
+			if strings.HasPrefix(e, provider) && !strings.HasSuffix(e, ")") {
+				inv.Errors[i] = e + stale
 			}
-		}
-		if doFailed {
-			keep("DigitalOcean")
-			inv.DOMonth, inv.DOInvoices = last.DOMonth, last.DOInvoices
-		}
-		if gcpFailed {
-			keep("Google Cloud")
-			inv.Projects = last.Projects
-		}
-		if wsFailed && last.Workspace != nil {
-			inv.Workspace = last.Workspace
 		}
 	}
-	sort.SliceStable(inv.Resources, func(i, j int) bool {
-		a, b := inv.Resources[i], inv.Resources[j]
+	if failed.do {
+		keep("DigitalOcean")
+		inv.DOMonth, inv.DOInvoices = last.DOMonth, last.DOInvoices
+	}
+	if failed.gcp {
+		keep("Google Cloud")
+		inv.Projects = last.Projects
+	}
+	if failed.ws && last.Workspace != nil {
+		inv.Workspace = last.Workspace
+	}
+}
+
+// sortResources: Google Cloud, then DigitalOcean; by project, then kind and name.
+func sortResources(res []Resource) {
+	sort.SliceStable(res, func(i, j int) bool {
+		a, b := res[i], res[j]
 		if a.Provider != b.Provider {
-			return a.Provider > b.Provider // Google Cloud, then DigitalOcean
+			return a.Provider > b.Provider
 		}
 		if a.Project != b.Project {
 			return a.Project < b.Project
 		}
 		return a.Kind+a.Name < b.Kind+b.Name
 	})
-	f.lookupDomains(ctx, inv.Resources)
-	inv.Traffic, inv.TrafficNote = f.traffic(ctx, inv.Resources)
-	if gcpFailed && !last.At.IsZero() {
-		inv.Traffic, inv.TrafficNote = last.Traffic, last.TrafficNote
-	}
-
-	f.mu.Lock()
-	old := f.inv
-	f.mu.Unlock()
-	inv.Suggestions = f.suggest(inv)
-	inv.Suggestions = append(inv.Suggestions, workspaceSuggestions(inv.Workspace, f.skip2SV())...)
-	if old.At.IsZero() || (len(inv.Errors) == 0 && len(old.Errors) == 0) {
-		f.diff(old, inv)
-	}
-	f.mu.Lock()
-	f.inv = inv
-	saved, _ := json.Marshal(fleetSaved{Inventory: inv, Domains: f.domains})
-	f.mu.Unlock()
-	os.WriteFile(f.invPath, saved, 0o600)
-	log.Printf("fleet: %d resources, %d projects, %d suggestions, %d errors", len(inv.Resources), len(inv.Projects), len(inv.Suggestions), len(inv.Errors))
-	for _, e := range inv.Errors {
-		log.Printf("fleet: %s", e)
-	}
 }
 
 // diff posts what appeared or vanished since the last inventory (not on the first one).
@@ -328,28 +347,6 @@ func where(r Resource) string {
 		return " (" + r.Provider + " · " + r.Project + ")"
 	}
 	return " (" + r.Provider + ")"
-}
-
-func compact(n float64) string {
-	switch {
-	case n >= 1e6:
-		return fmt.Sprintf("%.1fM", n/1e6)
-	case n >= 1e3:
-		return fmt.Sprintf("%.0fk", n/1e3)
-	}
-	return fmt.Sprintf("%.0f", n)
-}
-
-func bytesStr(n float64) string {
-	switch {
-	case n >= 1e9:
-		return fmt.Sprintf("%.1f GB", n/1e9)
-	case n >= 1e6:
-		return fmt.Sprintf("%.0f MB", n/1e6)
-	case n >= 1e3:
-		return fmt.Sprintf("%.0f KB", n/1e3)
-	}
-	return fmt.Sprintf("%.0f B", n)
 }
 
 func shortErr(err error) string {

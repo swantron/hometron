@@ -55,19 +55,30 @@ function renderFleet() {
   const f = fleetData, root = $('#fleetview');
   if (!f) return;
   if (f.setup) { root.replaceChildren(h('div', { class: 'hint' }, 'Fleet isn’t set up: add fleet.json to the state folder (see README).')); return; }
-  const inv = f.inventory || {}, sites = f.sites || [], res = inv.resources || [];
-  const fresh = inv.at && !inv.at.startsWith("0001");
+  const inv = f.inventory || {}, sites = f.sites || [];
   const down = sites.filter(s => !s.up);
   const sugg = inv.suggestions || [];
   const fixed = (f.fixed || []).reduce((a, x) => a + x.usd, 0);
+  root.replaceChildren(
+    fleetSummary(f, inv, sites, down, sugg, fixed),
+    ...fleetComingUp(f),
+    fleetJumps(inv, sugg, down),
+    ...fleetSuggestions(sugg),
+    ...fleetSites(sites, down),
+    ...fleetTraffic(inv),
+    ...fleetDomains(f.domains || []),
+    ...fleetInventory(f, inv, fixed));
+}
+
+// The top card: sites up or down, what it all costs a month, inventory age and problems.
+function fleetSummary(f, inv, sites, down, sugg, fixed) {
+  const res = inv.resources || [];
+  const fresh = inv.at && !inv.at.startsWith("0001");
   const doLast = inv.doInvoices?.[0];
   // What's running there now, priced; the last invoice lags a month behind any cleanup.
   const doNow = res.filter(r => r.provider === 'DigitalOcean').reduce((a, r) => a + (r.usd || 0), 0);
   const doText = !doLast ? null : Math.abs(doNow - doLast.usd) < 1 ? `DigitalOcean ${usd(doLast.usd)}` : `DigitalOcean ${usd(doNow)} now (last bill ${usd(doLast.usd)})`;
-  const kids = [];
-
-  // Summary line
-  kids.push(h('div', { class: 'card fsum' },
+  return h('div', { class: 'card fsum' },
     h('div', { class: 'big ' + (down.length ? 'bad' : 'ok') }, sites.length ? icon(down.length ? 'alert' : 'check', 20) : null, !sites.length ? "Checking sites…" : down.length ? `${down.length} down: ${down.map(s => s.name).join(", ")}` : `All ${sites.length} sites up`),
     h('div', { class: 'facts' },
       fact('Monthly', [doText, fixed ? `subscriptions ${usd(fixed)}` : null, inv.workspace?.usd ? `Workspace ${usd(inv.workspace.usd)}` : null, 'Google Cloud: no billing export'].filter(Boolean).join(' · ')),
@@ -77,32 +88,42 @@ function renderFleet() {
       sugg.length ? fact('To deal with', suggLine(sugg)) : null),
     burnBlock(inv, fixed, inv.workspace?.usd),
     f.missing?.length ? h('div', { class: 'dim', style: 'color:var(--warn)' }, 'Not connected: ' + f.missing.join(', ')) : null,
-    inv.errors?.length ? h('details', { class: 'dim' }, h('summary', {}, `${inv.errors.length} thing(s) couldn’t be read`), h('ul', {}, inv.errors.map(e => h('li', {}, e)))) : null));
+    inv.errors?.length ? h('details', { class: 'dim' }, h('summary', {}, `${inv.errors.length} thing(s) couldn’t be read`), h('ul', {}, inv.errors.map(e => h('li', {}, e)))) : null);
+}
 
+// Renewals and other dates coming up.
+function fleetComingUp(f) {
   const due = comingUp(f);
-  if (due.length) kids.push(h('h2', {}, 'Coming up'), h('div', { class: 'card due' }, due.slice(0, 8).map(it =>
-    h('div', { class: 'd' }, h('div', { class: it.warn ? 'warnc' : '' }, it.text), h('div', { class: 'dim' }, it.sub)))));
+  if (!due.length) return [];
+  return [h('h2', {}, 'Coming up'), h('div', { class: 'card due' }, due.slice(0, 8).map(it =>
+    h('div', { class: 'd' }, h('div', { class: it.warn ? 'warnc' : '' }, it.text), h('div', { class: 'dim' }, it.sub))))];
+}
 
+// Buttons that jump to each section below.
+function fleetJumps(inv, sugg, down) {
   const sections = [];
   if (sugg.length) sections.push(['fleet-look', 'Worth a look']);
   sections.push(['fleet-sites', 'Sites']);
   if ((inv.traffic || []).length) sections.push(['fleet-traffic', 'Traffic']);
   sections.push(['fleet-domains', 'Domains'], ['fleet-inventory', 'Inventory']);
-  kids.push(h('div', { class: 'jumps' }, sections.map(([id, name]) => h('button', { type: 'button', onclick: () => {
+  return h('div', { class: 'jumps' }, sections.map(([id, name]) => h('button', { type: 'button', onclick: () => {
     if (id === 'fleet-sites' && !down.length && !showAllSites) { showAllSites = true; renderFleet(); }
     requestAnimationFrame(() => document.getElementById(id)?.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'start' }));
-  } }, name))));
+  } }, name)));
+}
 
-  // Suggestions
-  if (sugg.length) {
-    const order = { fix: 0, kill: 1, trim: 2, check: 3 };
-    kids.push(h('h2', { id: 'fleet-look' }, 'Worth a look'), h('div', { class: 'card sugg' },
-      [...sugg].sort((a, b) => order[a.level] - order[b.level]).map(s => h('div', { class: 's' },
-        h('span', { class: 'lvl ' + s.level }, s.level), h('div', {}, h('div', {}, s.text), s.why ? h('div', { class: 'dim' }, s.why) : null)))));
-  }
+// Suggestions: fix, then kill, trim, check.
+function fleetSuggestions(sugg) {
+  if (!sugg.length) return [];
+  const order = { fix: 0, kill: 1, trim: 2, check: 3 };
+  return [h('h2', { id: 'fleet-look' }, 'Worth a look'), h('div', { class: 'card sugg' },
+    [...sugg].sort((a, b) => order[a.level] - order[b.level]).map(s => h('div', { class: 's' },
+      h('span', { class: 'lvl ' + s.level }, s.level), h('div', {}, h('div', {}, s.text), s.why ? h('div', { class: 'dim' }, s.why) : null))))];
+}
 
-  // Sites
-  kids.push(h('h2', { id: 'fleet-sites' }, 'Sites ',
+// Site checks: hidden behind "Show list" while everything is up.
+function fleetSites(sites, down) {
+  return [h('h2', { id: 'fleet-sites' }, 'Sites ',
     h('span', { class: 'dim', style: 'text-transform:none;letter-spacing:0' }, down.length ? 'checked every minute from home' : `all ${sites.length} up`),
     down.length ? null : h('button', { type: 'button', class: 'tiny', style: 'margin-left:8px', onclick: () => { showAllSites = !showAllSites; renderFleet(); } }, showAllSites ? 'Hide list' : 'Show list')),
     h('div', { class: 'card', hidden: !down.length && !showAllSites }, h('table', { class: 'net fleet' },
@@ -114,35 +135,38 @@ function renderFleet() {
         h('td', { class: 'mono' }, s.up24 != null ? pct(s.up24) : '—', ' / ', s.up7 != null ? pct(s.up7) : '—'),
         h('td', { class: 'mono' }, s.p50 ? s.p50 + ' ms' : '—'),
         h('td', {}, s.domain?.host || '', s.domain?.target ? h('div', { class: 'dim' }, s.domain.target) : null),
-        h('td', { class: 'mono', style: s.certDays != null && s.certDays < 14 ? 'color:var(--warn)' : '' }, s.certDays != null ? s.certDays + 'd' : '—')))))));
+        h('td', { class: 'mono', style: s.certDays != null && s.certDays < 14 ? 'color:var(--warn)' : '' }, s.certDays != null ? s.certDays + 'd' : '—'))))))];
+}
 
-  // Traffic: what the platforms already count, per site
+// Traffic: what the platforms already count, per site, sites with the most people first.
+function fleetTraffic(inv) {
   const people = t => (t.series || []).filter(s => s.human).reduce((a, s) => a + (s.total || 0), 0);
   const traffic = [...(inv.traffic || [])].sort((a, b) => people(b) - people(a) || a.site.localeCompare(b.site));
-  if (traffic.length) {
-    const rows = [];
-    for (const t of traffic) {
-      const series = t.series || [];
-      const site = h('td', { class: 'site', rowspan: Math.max(series.length, 1) }, h('a', { href: 'https://' + t.site + '/', target: '_blank', rel: 'noopener' }, t.site),
-        t.project ? h('div', { class: 'dim' }, t.project) : null);
-      if (!series.length) { rows.push(h('tr', {}, site, h('td', { colspan: 4, class: 'dim' }, t.note || 'no data'))); continue; }
-      series.forEach((s, i) => rows.push(h('tr', {}, i === 0 ? site : null,
-        h('td', {}, s.name, h('div', { class: 'dim' }, s.source + (s.human ? '' : ' · incl. bots'))),
-        h('td', {}, spark(s)),
-        h('td', {}, s.text),
-        trendCell(s.daily))));
-    }
-    kids.push(h('h2', { id: 'fleet-traffic' }, 'Traffic ', h('span', { class: 'dim', style: 'text-transform:none;letter-spacing:0' }, 'last 30 days, from what each platform already counts · sites with the most people first')));
-    kids.push(h('div', { class: 'card' }, h('table', { class: 'net traffic' },
-        h('thead', {}, h('tr', {}, ['Site', 'What', 'Each day', 'Last 30 days', 'This week'].map(t => h('th', {}, t)))),
-        h('tbody', {}, rows)),
-        inv.trafficNotes?.length ? h('div', { class: 'dim', style: 'padding:8px 12px;border-top:1px solid var(--line)' }, inv.trafficNotes.join(' · ')) : null));
+  if (!traffic.length) return [];
+  const rows = [];
+  for (const t of traffic) {
+    const series = t.series || [];
+    const site = h('td', { class: 'site', rowspan: Math.max(series.length, 1) }, h('a', { href: 'https://' + t.site + '/', target: '_blank', rel: 'noopener' }, t.site),
+      t.project ? h('div', { class: 'dim' }, t.project) : null);
+    if (!series.length) { rows.push(h('tr', {}, site, h('td', { colspan: 4, class: 'dim' }, t.note || 'no data'))); continue; }
+    series.forEach((s, i) => rows.push(h('tr', {}, i === 0 ? site : null,
+      h('td', {}, s.name, h('div', { class: 'dim' }, s.source + (s.human ? '' : ' · incl. bots'))),
+      h('td', {}, spark(s)),
+      h('td', {}, s.text),
+      trendCell(s.daily))));
   }
+  return [h('h2', { id: 'fleet-traffic' }, 'Traffic ', h('span', { class: 'dim', style: 'text-transform:none;letter-spacing:0' }, 'last 30 days, from what each platform already counts · sites with the most people first')),
+    h('div', { class: 'card' }, h('table', { class: 'net traffic' },
+      h('thead', {}, h('tr', {}, ['Site', 'What', 'Each day', 'Last 30 days', 'This week'].map(t => h('th', {}, t)))),
+      h('tbody', {}, rows)),
+      inv.trafficNotes?.length ? h('div', { class: 'dim', style: 'padding:8px 12px;border-top:1px solid var(--line)' }, inv.trafficNotes.join(' · ')) : null)];
+}
 
-  // Domains
-  kids.push(h('h2', { id: 'fleet-domains' }, 'Domains'), h('div', { class: 'card' }, h('table', { class: 'net' },
+// Domains: where each points, its DNS and mail, and when it renews.
+function fleetDomains(domains) {
+  return [h('h2', { id: 'fleet-domains' }, 'Domains'), h('div', { class: 'card' }, h('table', { class: 'net' },
     h('thead', {}, h('tr', {}, ['Domain', 'Website', 'DNS', 'Email', 'Renews'].map(t => h('th', {}, t)))),
-    h('tbody', {}, (f.domains || []).map(d => {
+    h('tbody', {}, domains.map(d => {
       const left = d.expires ? daysTo(d.expires) : null;
       return h('tr', {},
         h('td', {}, d.name),
@@ -150,33 +174,45 @@ function renderFleet() {
         h('td', { class: 'dim' }, d.dns || ''),
         h('td', {}, d.mail ? '✓' : ''),
         h('td', { class: 'mono', style: left != null && left < 30 ? 'color:var(--warn)' : '' }, d.expires || '?', h('div', { class: 'dim' }, (d.registrar || '') + (d.rdapSource === 'registry' ? ' · registry' : ''))));
-    })))));
+    }))))];
+}
 
-  // Inventory, grouped by provider and project
+// Inventory: a card per provider and project, then Workspace and subscriptions.
+function fleetInventory(f, inv, fixed) {
+  const res = inv.resources || [];
   const groups = {};
   for (const r of res) (groups[r.provider + (r.project ? ' · ' + r.project : '')] ||= []).push(r);
   const projects = Object.fromEntries((inv.projects || []).map(p => [p.id, p]));
-  kids.push(h('h2', { id: 'fleet-inventory' }, 'Inventory ', h('label', { class: 'dim', style: 'text-transform:none;letter-spacing:0;margin-left:8px' },
-    h('input', { type: 'checkbox', checked: showInfra, onchange: e => { showInfra = e.target.checked; renderFleet(); } }), ' show platform leftovers')));
+  const heading = h('h2', { id: 'fleet-inventory' }, 'Inventory ', h('label', { class: 'dim', style: 'text-transform:none;letter-spacing:0;margin-left:8px' },
+    h('input', { type: 'checkbox', checked: showInfra, onchange: e => { showInfra = e.target.checked; renderFleet(); } }), ' show platform leftovers'));
   const cards = [];
-  for (const [name, rs] of Object.entries(groups)) {
-    const p = projects[name.split(' · ')[1]];
-    const shown = rs.filter(r => showInfra || !r.infra);
-    const total = rs.reduce((a, r) => a + (r.usd || 0), 0);
-    cards.push(h('div', { class: 'card inv' },
-      h('div', { class: 'k' }, h('b', {}, name), h('span', { class: 'dim' },
-        p ? [billWord(p), p.created ? ' · since ' + p.created.slice(0, 7) : ''].join('') : '', total ? ` · ${usd(total)}/mo` : '')),
-      shown.length ? h('table', { class: 'net' }, h('tbody', {}, shown.map(r => h('tr', { class: r.infra ? 'infra' : '' },
-        h('td', { class: 'dim', style: 'width:110px' }, r.kind),
-        h('td', {}, r.url ? h('a', { href: r.url, target: '_blank', rel: 'noopener' }, r.name) : r.name, r.detail ? h('div', { class: 'dim' }, r.detail) : null),
-        h('td', { class: 'dim' }, [r.state, r.usage].filter(Boolean).join(' · ')),
-        h('td', { class: 'mono', style: 'text-align:right' }, r.usd ? usd(r.usd) + '/mo' : ''))))) : h('div', { class: 'dim', style: 'padding:8px 12px' }, (p?.notable?.length ? 'Nothing running, but uses: ' + p.notable.join(', ') : 'Nothing you made: only what Google creates by default.'))));
-  }
+  for (const [name, rs] of Object.entries(groups)) cards.push(inventoryCard(name, rs, projects[name.split(' · ')[1]]));
   for (const p of inv.projects || []) if (!groups['Google Cloud · ' + p.id]) cards.push(h('div', { class: 'card inv' },
     h('div', { class: 'k' }, h('b', {}, 'Google Cloud · ' + p.id), h("span", { class: "dim" }, billWord(p))),
     h('div', { class: 'dim', style: 'padding:8px 12px' }, p.notable?.length ? `Nothing running, but uses: ${p.notable.join(", ")}` : `Empty: ${p.apis} API(s) turned on, nothing running.`)));
-  const ws = inv.workspace;
-  if (ws) cards.push(h('div', { class: 'card inv' },
+  if (inv.workspace) cards.push(workspaceCard(inv.workspace));
+  if (f.fixed?.length) cards.push(h('div', { class: 'card inv' }, h('div', { class: 'k' }, h('b', {}, 'Subscriptions'), h('span', { class: 'dim' }, usd(fixed) + '/mo')),
+    h('table', { class: 'net' }, h('tbody', {}, f.fixed.map(x => h('tr', {}, h('td', {}, x.name, x.note ? h('div', { class: 'dim' }, x.note) : null), h('td', { class: 'mono', style: 'text-align:right' }, usd(x.usd) + '/mo')))))));
+  return [heading, h('div', { class: 'invgrid' }, cards)];
+}
+
+// One provider/project's resources, priced.
+function inventoryCard(name, rs, p) {
+  const shown = rs.filter(r => showInfra || !r.infra);
+  const total = rs.reduce((a, r) => a + (r.usd || 0), 0);
+  return h('div', { class: 'card inv' },
+    h('div', { class: 'k' }, h('b', {}, name), h('span', { class: 'dim' },
+      p ? [billWord(p), p.created ? ' · since ' + p.created.slice(0, 7) : ''].join('') : '', total ? ` · ${usd(total)}/mo` : '')),
+    shown.length ? h('table', { class: 'net' }, h('tbody', {}, shown.map(r => h('tr', { class: r.infra ? 'infra' : '' },
+      h('td', { class: 'dim', style: 'width:110px' }, r.kind),
+      h('td', {}, r.url ? h('a', { href: r.url, target: '_blank', rel: 'noopener' }, r.name) : r.name, r.detail ? h('div', { class: 'dim' }, r.detail) : null),
+      h('td', { class: 'dim' }, [r.state, r.usage].filter(Boolean).join(' · ')),
+      h('td', { class: 'mono', style: 'text-align:right' }, r.usd ? usd(r.usd) + '/mo' : ''))))) : h('div', { class: 'dim', style: 'padding:8px 12px' }, (p?.notable?.length ? 'Nothing running, but uses: ' + p.notable.join(', ') : 'Nothing you made: only what Google creates by default.')));
+}
+
+// Google Workspace seats: sign-ins, recent app use, and 2-Step Verification per user.
+function workspaceCard(ws) {
+  return h('div', { class: 'card inv' },
     h('div', { class: 'k' }, h('b', {}, 'Google Workspace' + (ws.plan ? ' · ' + ws.plan : '')),
       h('span', { class: 'dim' }, `${ws.seats} seat${ws.seats === 1 ? '' : 's'}`, ws.usd ? ` · ${usd(ws.usd)}/mo` : ' · set workspace.usdPerUser in fleet.json for cost')),
     h('table', { class: 'net' }, h('tbody', {}, ws.users.map(u => {
@@ -186,11 +222,7 @@ function renderFleet() {
         h('td', { class: 'dim' }, u.lastLogin ? 'signed in ' + u.lastLogin : 'never signed in', apps ? h('div', {}, 'last used: ' + apps) : null),
         h('td', { style: u.twoStep ? 'color:var(--ok)' : 'color:var(--bad)' }, u.twoStep ? '2SV ✓' : 'no 2SV'));
     }))),
-    ws.asOf ? h('div', { class: 'dim', style: 'padding:6px 12px' }, `Activity from Google's usage report for ${ws.asOf} (it trails by a few days).`) : null));
-  if (f.fixed?.length) cards.push(h('div', { class: 'card inv' }, h('div', { class: 'k' }, h('b', {}, 'Subscriptions'), h('span', { class: 'dim' }, usd(fixed) + '/mo')),
-    h('table', { class: 'net' }, h('tbody', {}, f.fixed.map(x => h('tr', {}, h('td', {}, x.name, x.note ? h('div', { class: 'dim' }, x.note) : null), h('td', { class: 'mono', style: 'text-align:right' }, usd(x.usd) + '/mo')))))));
-  kids.push(h('div', { class: 'invgrid' }, cards));
-  root.replaceChildren(...kids);
+    ws.asOf ? h('div', { class: 'dim', style: 'padding:6px 12px' }, `Activity from Google's usage report for ${ws.asOf} (it trails by a few days).`) : null);
 }
 const fmtBytes = n => n >= 1e9 ? (n / 1e9).toFixed(1) + ' GB' : n >= 1e6 ? Math.round(n / 1e6) + ' MB' : n >= 1e3 ? Math.round(n / 1e3) + ' KB' : Math.round(n) + ' B';
 const fmtCount = n => n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : n >= 1e4 ? Math.round(n / 1e3) + 'k' : n >= 1e3 ? (n / 1e3).toFixed(1) + 'k' : String(Math.round(n));

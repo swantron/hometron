@@ -154,56 +154,16 @@ func (w *Weather) Run(ctx context.Context) {
 	}
 }
 
+// refresh updates current conditions, and the forecasts when they're over an hour old.
 func (w *Weather) refresh(ctx context.Context) error {
 	if w.grid == nil {
-		var p struct {
-			Properties struct {
-				Forecast            string `json:"forecast"`
-				ForecastHourly      string `json:"forecastHourly"`
-				ObservationStations string `json:"observationStations"`
-				RelativeLocation    struct {
-					Properties struct{ City, State string } `json:"properties"`
-				} `json:"relativeLocation"`
-			} `json:"properties"`
-		}
-		if err := w.get(ctx, fmt.Sprintf("%spoints/%.2f,%.2f", nwsBase, w.lat, w.lon), &p); err != nil {
+		g, err := w.lookupPoint(ctx)
+		if err != nil {
 			return err
-		}
-		g := &nwsPoint{Forecast: p.Properties.Forecast, Hourly: p.Properties.ForecastHourly, Stations: p.Properties.ObservationStations,
-			City: p.Properties.RelativeLocation.Properties.City}
-		var st struct {
-			Features []struct {
-				Properties struct {
-					StationIdentifier string `json:"stationIdentifier"`
-				} `json:"properties"`
-			} `json:"features"`
-		}
-		if err := w.get(ctx, g.Stations, &st); err != nil {
-			return err
-		}
-		if len(st.Features) > 0 {
-			g.Station = st.Features[0].Properties.StationIdentifier
 		}
 		w.grid = g
 	}
-
-	now := WeatherNow{At: time.Now()}
-	if w.grid.Station != "" {
-		var o struct {
-			Properties struct {
-				Timestamp        time.Time `json:"timestamp"`
-				TextDescription  string    `json:"textDescription"`
-				Temperature      nwsValue  `json:"temperature"`
-				RelativeHumidity nwsValue  `json:"relativeHumidity"`
-				WindSpeed        nwsValue  `json:"windSpeed"`
-			} `json:"properties"`
-		}
-		if err := w.get(ctx, nwsBase+"stations/"+w.grid.Station+"/observations/latest", &o); err == nil &&
-			time.Since(o.Properties.Timestamp) < 3*time.Hour {
-			now = WeatherNow{TempF: cToF(o.Properties.Temperature.Value), Text: o.Properties.TextDescription,
-				Hum: round1(o.Properties.RelativeHumidity.Value), WindMph: kmhToMph(o.Properties.WindSpeed.Value), At: o.Properties.Timestamp}
-		}
-	}
+	now := w.observe(ctx)
 
 	w.mu.Lock()
 	needForecast := time.Since(w.forecastAt) > time.Hour
@@ -211,22 +171,9 @@ func (w *Weather) refresh(ctx context.Context) error {
 	var periods []WeatherPeriod
 	var hours []WeatherHour
 	if needForecast {
-		var f nwsForecast
-		if err := w.get(ctx, w.grid.Forecast, &f); err != nil {
+		var err error
+		if periods, hours, err = w.fetchForecast(ctx); err != nil {
 			return err
-		}
-		for _, p := range f.Properties.Periods {
-			periods = append(periods, WeatherPeriod{Name: p.Name, Start: p.StartTime, Day: p.IsDaytime, TempF: toFUnit(p.Temperature, p.TemperatureUnit),
-				Text: p.ShortForecast, Precip: p.ProbabilityOfPrecipitation.Value})
-		}
-		var hf nwsForecast
-		if err := w.get(ctx, w.grid.Hourly, &hf); err == nil {
-			for i, p := range hf.Properties.Periods {
-				if i >= 36 {
-					break
-				}
-				hours = append(hours, WeatherHour{T: p.StartTime, TempF: toFUnit(p.Temperature, p.TemperatureUnit)})
-			}
 		}
 	}
 
@@ -253,6 +200,89 @@ func (w *Weather) refresh(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// lookupPoint finds the NWS forecast grid, city and nearest observation station for the
+// house's point. It doesn't change, so it's asked once.
+func (w *Weather) lookupPoint(ctx context.Context) (*nwsPoint, error) {
+	var p struct {
+		Properties struct {
+			Forecast            string `json:"forecast"`
+			ForecastHourly      string `json:"forecastHourly"`
+			ObservationStations string `json:"observationStations"`
+			RelativeLocation    struct {
+				Properties struct{ City, State string } `json:"properties"`
+			} `json:"relativeLocation"`
+		} `json:"properties"`
+	}
+	if err := w.get(ctx, fmt.Sprintf("%spoints/%.2f,%.2f", nwsBase, w.lat, w.lon), &p); err != nil {
+		return nil, err
+	}
+	g := &nwsPoint{Forecast: p.Properties.Forecast, Hourly: p.Properties.ForecastHourly, Stations: p.Properties.ObservationStations,
+		City: p.Properties.RelativeLocation.Properties.City}
+	var st struct {
+		Features []struct {
+			Properties struct {
+				StationIdentifier string `json:"stationIdentifier"`
+			} `json:"properties"`
+		} `json:"features"`
+	}
+	if err := w.get(ctx, g.Stations, &st); err != nil {
+		return nil, err
+	}
+	if len(st.Features) > 0 {
+		g.Station = st.Features[0].Properties.StationIdentifier
+	}
+	return g, nil
+}
+
+// observe is the station's latest observation, or an empty reading (just the time) when
+// the station is silent or its last report is over 3 hours old.
+func (w *Weather) observe(ctx context.Context) WeatherNow {
+	now := WeatherNow{At: time.Now()}
+	if w.grid.Station == "" {
+		return now
+	}
+	var o struct {
+		Properties struct {
+			Timestamp        time.Time `json:"timestamp"`
+			TextDescription  string    `json:"textDescription"`
+			Temperature      nwsValue  `json:"temperature"`
+			RelativeHumidity nwsValue  `json:"relativeHumidity"`
+			WindSpeed        nwsValue  `json:"windSpeed"`
+		} `json:"properties"`
+	}
+	if err := w.get(ctx, nwsBase+"stations/"+w.grid.Station+"/observations/latest", &o); err != nil ||
+		time.Since(o.Properties.Timestamp) >= 3*time.Hour {
+		return now
+	}
+	return WeatherNow{TempF: cToF(o.Properties.Temperature.Value), Text: o.Properties.TextDescription,
+		Hum: round1(o.Properties.RelativeHumidity.Value), WindMph: kmhToMph(o.Properties.WindSpeed.Value), At: o.Properties.Timestamp}
+}
+
+// fetchForecast is the day/night periods and the next 36 hours. The hourly one is
+// optional: without it the periods still come back.
+func (w *Weather) fetchForecast(ctx context.Context) ([]WeatherPeriod, []WeatherHour, error) {
+	var periods []WeatherPeriod
+	var hours []WeatherHour
+	var f nwsForecast
+	if err := w.get(ctx, w.grid.Forecast, &f); err != nil {
+		return nil, nil, err
+	}
+	for _, p := range f.Properties.Periods {
+		periods = append(periods, WeatherPeriod{Name: p.Name, Start: p.StartTime, Day: p.IsDaytime, TempF: toFUnit(p.Temperature, p.TemperatureUnit),
+			Text: p.ShortForecast, Precip: p.ProbabilityOfPrecipitation.Value})
+	}
+	var hf nwsForecast
+	if err := w.get(ctx, w.grid.Hourly, &hf); err == nil {
+		for i, p := range hf.Properties.Periods {
+			if i >= 36 {
+				break
+			}
+			hours = append(hours, WeatherHour{T: p.StartTime, TempF: toFUnit(p.Temperature, p.TemperatureUnit)})
+		}
+	}
+	return periods, hours, nil
 }
 
 type nwsValue struct {

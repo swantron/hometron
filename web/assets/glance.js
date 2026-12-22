@@ -111,8 +111,26 @@ function renderNow() {
   const bar = $('#now');
   if (!bar) return;
   const needs = [], facts = [], story = [];
-  const need = (glyph, tone, primary, secondary, go, say) => needs.push({ chip: nowChip(glyph, tone, primary, secondary, go), say: say || `${primary}: ${typeof secondary === 'string' ? secondary : secondary?.textContent || ''}`, go, tone });
-  const fact = (glyph, tone, primary, secondary, go) => facts.push(nowChip(glyph, (tone ? tone + ' ' : '') + 'fact', primary, secondary, go));
+  // need: something to deal with (shown first, and spoken in the headline); fact: worth a glance.
+  const c = {
+    need: (glyph, tone, primary, secondary, go, say) => needs.push({ chip: nowChip(glyph, tone, primary, secondary, go), say: say || `${primary}: ${typeof secondary === 'string' ? secondary : secondary?.textContent || ''}`, go, tone }),
+    fact: (glyph, tone, primary, secondary, go) => facts.push(nowChip(glyph, (tone ? tone + ' ' : '') + 'fact', primary, secondary, go)),
+    story,
+  };
+  nowAlerts(c);
+  nowAppliances(c);
+  nowRecent(c);
+  nowConditions(c);
+
+  const chips = [...needs.map(n => n.chip), needs.length && facts.length ? h('span', { class: 'sep', 'aria-hidden': 'true' }) : null, ...facts].filter(Boolean);
+  bar.replaceChildren(...chips);
+  bar.hidden = chips.length === 0;
+  renderHeadline(needs, story);
+  syncHeader();
+}
+
+// Whole-house problems: furnace, weather warnings, the internet and Wi-Fi.
+function nowAlerts({ need }) {
   const toNet = () => { location.hash = '#network'; };
   const net = homeData?.internet, health = homeData?.net;
   const fz = homeData?.thermostat?.furnace;
@@ -133,7 +151,10 @@ function renderNow() {
       need('wifi', 'warn', unit, what, toNet, `${unit}: ${what}`);
     }
   }
+}
 
+// Garage doors, laundry, fridge and printer.
+function nowAppliances({ need, fact, story }) {
   for (const g of devices.filter(d => d.kind === 'garage')) {
     const go = () => openPane('house', `[data-id="${CSS.escape(g.id)}"]`);
     if (g.noSensor) continue; // nothing to report without a sensor; the card has the button
@@ -169,7 +190,10 @@ function renderNow() {
   }
   const ink = printerProblem(homeData?.printer);
   if (ink) need('printer', ink === 'offline' ? 'bad' : 'warn', 'Printer', ink, () => openPane('day', '.stat'), 'Printer: ' + ink);
+}
 
+// The latest doorbell, reminder, person or site alert worth seeing, and who came by lately.
+function nowRecent({ need, fact, story }) {
   const recent = ['chime', 'reminder', 'person', 'fleet'].map(kind => events.find(e => {
     if (e.kind !== kind || !important(e)) return false;
     const age = Date.now() - new Date(e.time);
@@ -183,7 +207,10 @@ function renderNow() {
   }
   const seen = events.find(e => (e.kind === 'person' || e.kind === 'chime') && Date.now() - new Date(e.time) < 2 * 3600e3);
   if (seen) story.push(`${seen.kind === 'chime' ? 'doorbell rang' : 'person at ' + placeOf(seen.device)} ${ago(seen.time)}`);
+}
 
+// Inside and outside temperatures, the next calendar item, and who's home.
+function nowConditions({ need, fact, story }) {
   const thermo = devices.find(d => d.kind === 'thermostat');
   if (thermo?.tempF != null) {
     const heating = thermo.hvac === 'HEATING', cooling = thermo.hvac === 'COOLING';
@@ -206,12 +233,6 @@ function renderNow() {
     fact('home', '', pr.occupied ? 'Someone home' : 'House empty', pr.since ? 'since ' + sinceText(pr.since) : '', () => openPane('day', '.presence'));
     if (!pr.occupied) story.push('house empty' + (pr.since ? ' since ' + sinceText(pr.since) : ''));
   } else for (const p of household(presenceScan)) fact('person', '', p.name, p.here ? 'home' : 'away', () => openPane('day', '.presence'));
-
-  const chips = [...needs.map(n => n.chip), needs.length && facts.length ? h('span', { class: 'sep', 'aria-hidden': 'true' }) : null, ...facts].filter(Boolean);
-  bar.replaceChildren(...chips);
-  bar.hidden = chips.length === 0;
-  renderHeadline(needs, story);
-  syncHeader();
 }
 // renderHeadline: one sentence for Home. What needs you, if anything; otherwise "All quiet"
 // and the few things worth knowing (laundry, who came by, the temperature).

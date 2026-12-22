@@ -124,13 +124,6 @@ func (f *Fleet) metricBuckets(ctx context.Context, p, metric string, start, end 
 	return out
 }
 
-func plural(n float64, one, many string) string {
-	if n == 1 {
-		return one
-	}
-	return many
-}
-
 func sum(v []float64) float64 {
 	t := 0.0
 	for _, x := range v {
@@ -153,32 +146,102 @@ func addTo(dst, src []float64) []float64 {
 
 // traffic gathers every source. It returns the rows plus notes on sources not connected.
 func (f *Fleet) traffic(ctx context.Context, res []Resource) ([]Traffic, []string) {
-	var mu sync.Mutex
-	rows := map[string]*Traffic{}
-	var notes []string
-	put := func(site, project string, s Series) {
-		s.Total = sum(s.Daily)
-		r := rows[site]
-		if r == nil {
-			r = &Traffic{Site: site, Project: project}
-			rows[site] = r
+	t := &trafficTable{rows: map[string]*Traffic{}}
+	var wg sync.WaitGroup
+	var vercelOff map[string]bool // Vercel projects with Web Analytics turned off
+	if f.gcp != nil {
+		runDomain := f.runDomains()
+		for p, pr := range gcpWebProjects(res) {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				f.projectTraffic(ctx, p, pr, runDomain, t)
+			}()
 		}
-		if r.Project == "" {
-			r.Project = project
-		}
-		r.Series = append(r.Series, s)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			f.searchTraffic(ctx, t)
+		}()
 	}
+	if f.vercel.Token != "" {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			got, off, notes := f.vercelTraffic(ctx)
+			vercelOff = off
+			for _, n := range notes {
+				t.note(n)
+			}
+			for d, s := range got {
+				t.put(d, "", s)
+			}
+		}()
+	}
+	wg.Wait()
+	f.addQuietSites(t, vercelOff)
+	return t.sorted()
+}
 
-	// Google Cloud: projects with a Firebase site or a Cloud Run service.
-	type proj struct{ sites, runs []Resource }
-	projects := map[string]*proj{}
+// trafficTable collects rows as the sources report in (they run concurrently).
+type trafficTable struct {
+	mu    sync.Mutex
+	rows  map[string]*Traffic
+	notes []string
+}
+
+func (t *trafficTable) put(site, project string, s Series) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	s.Total = sum(s.Daily)
+	r := t.rows[site]
+	if r == nil {
+		r = &Traffic{Site: site, Project: project}
+		t.rows[site] = r
+	}
+	if r.Project == "" {
+		r.Project = project
+	}
+	r.Series = append(r.Series, s)
+}
+
+func (t *trafficTable) note(n string) {
+	t.mu.Lock()
+	t.notes = append(t.notes, n)
+	t.mu.Unlock()
+}
+
+// sorted is the rows with data first, by site, each row's series people-first.
+func (t *trafficTable) sorted() ([]Traffic, []string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	out := make([]Traffic, 0, len(t.rows))
+	for _, r := range t.rows {
+		sort.SliceStable(r.Series, func(i, j int) bool { return seriesRank(r.Series[i]) < seriesRank(r.Series[j]) })
+		out = append(out, *r)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if (len(out[i].Series) > 0) != (len(out[j].Series) > 0) {
+			return len(out[i].Series) > 0
+		}
+		return out[i].Site < out[j].Site
+	})
+	sort.Strings(t.notes)
+	return out, t.notes
+}
+
+// gcpWebProject is a Google Cloud project's public faces: Firebase sites and Cloud Run services.
+type gcpWebProject struct{ sites, runs []Resource }
+
+func gcpWebProjects(res []Resource) map[string]*gcpWebProject {
+	projects := map[string]*gcpWebProject{}
 	for _, r := range res {
 		if r.Provider != "Google Cloud" || (r.Kind != "Firebase site" && r.Kind != "Cloud Run") {
 			continue
 		}
 		pr := projects[r.Project]
 		if pr == nil {
-			pr = &proj{}
+			pr = &gcpWebProject{}
 			projects[r.Project] = pr
 		}
 		if r.Kind == "Firebase site" {
@@ -187,186 +250,187 @@ func (f *Fleet) traffic(ctx context.Context, res []Resource) ([]Traffic, []strin
 			pr.runs = append(pr.runs, r)
 		}
 	}
-	// Which domain a Cloud Run service answers on, from the domain lookups.
+	return projects
+}
+
+// runDomains maps "service (project)" to the domain it answers on, from the domain lookups.
+func (f *Fleet) runDomains() map[string]string {
 	f.mu.Lock()
+	defer f.mu.Unlock()
 	runDomain := map[string]string{}
 	for name, d := range f.domains {
 		if d != nil && d.Target != "" {
 			runDomain[d.Target] = name
 		}
 	}
-	f.mu.Unlock()
+	return runDomain
+}
 
+// projectMetrics is one project's 30 days from Cloud Monitoring.
+type projectMetrics struct {
+	hosting map[string][]float64 // "site|domain" -> bytes served
+	runs    map[string][]float64 // "service|2xx" -> requests
+	dau     map[string][]float64 // "" -> sign-ins per day
+	writes  map[string][]float64 // "" -> Firestore writes per day
+	mau     float64              // people signed in so far this month
+}
+
+// fetchProjectMetrics asks Cloud Monitoring for everything at once.
+func (f *Fleet) fetchProjectMetrics(ctx context.Context, p string, pr *gcpWebProject) projectMetrics {
+	var m projectMetrics
+	now := time.Now().UTC().Truncate(time.Minute)
 	var wg sync.WaitGroup
-	var vercelOff map[string]bool
-	if f.gcp != nil {
-		for p, pr := range projects {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				now := time.Now().UTC().Truncate(time.Minute)
-				var hosting, runs, dau, writes map[string][]float64
-				var mau float64
-				var inner sync.WaitGroup
-				inner.Add(5)
-				go func() {
-					defer inner.Done()
-					if len(pr.sites) > 0 {
-						hosting = f.metricDaily(ctx, p, "firebasehosting.googleapis.com/network/sent_bytes_count", "resource.label.site_name", "resource.label.domain_name")
-					}
-				}()
-				go func() {
-					defer inner.Done()
-					if len(pr.runs) > 0 {
-						runs = f.metricDaily(ctx, p, "run.googleapis.com/request_count", "resource.label.service_name", "metric.label.response_code_class")
-					}
-				}()
-				go func() {
-					defer inner.Done()
-					dau = f.metricDaily(ctx, p, "identitytoolkit.googleapis.com/usage/daily_new_signin_count")
-				}()
-				go func() {
-					defer inner.Done()
-					writes = f.metricDaily(ctx, p, "firestore.googleapis.com/document/write_count")
-				}()
-				go func() {
-					defer inner.Done()
-					// Monthly active users: each person counts once, the first time they sign in this month.
-					local := time.Now()
-					start := time.Date(local.Year(), local.Month(), 1, 0, 0, 0, 0, local.Location())
-					if now.Sub(start) > time.Hour {
-						for _, v := range f.metricBuckets(ctx, p, "identitytoolkit.googleapis.com/usage/monthly_new_signin_count", start, now, now.Sub(start).Truncate(time.Second)) {
-							mau += sum(v)
-						}
-					}
-				}()
-				inner.Wait()
+	wg.Add(5)
+	go func() {
+		defer wg.Done()
+		if len(pr.sites) > 0 {
+			m.hosting = f.metricDaily(ctx, p, "firebasehosting.googleapis.com/network/sent_bytes_count", "resource.label.site_name", "resource.label.domain_name")
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		if len(pr.runs) > 0 {
+			m.runs = f.metricDaily(ctx, p, "run.googleapis.com/request_count", "resource.label.service_name", "metric.label.response_code_class")
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		m.dau = f.metricDaily(ctx, p, "identitytoolkit.googleapis.com/usage/daily_new_signin_count")
+	}()
+	go func() {
+		defer wg.Done()
+		m.writes = f.metricDaily(ctx, p, "firestore.googleapis.com/document/write_count")
+	}()
+	go func() {
+		defer wg.Done()
+		// Monthly active users: each person counts once, the first time they sign in this month.
+		local := time.Now()
+		start := time.Date(local.Year(), local.Month(), 1, 0, 0, 0, 0, local.Location())
+		if now.Sub(start) > time.Hour {
+			for _, v := range f.metricBuckets(ctx, p, "identitytoolkit.googleapis.com/usage/monthly_new_signin_count", start, now, now.Sub(start).Truncate(time.Second)) {
+				m.mau += sum(v)
+			}
+		}
+	}()
+	wg.Wait()
+	return m
+}
 
-				// Each Firebase site's traffic goes to the domain it serves; the default
-				// *.web.app / *.firebaseapp.com addresses and redirects fold into its main domain.
-				primary := map[string]string{}
-				own := map[string]bool{}
-				for _, s := range pr.sites {
-					primary[s.Name] = strings.TrimPrefix(s.URL, "https://")
-					if len(s.Domains) > 0 {
-						primary[s.Name] = s.Domains[0]
-					}
-					for _, d := range s.Domains {
-						own[d] = true
-					}
-				}
-				bySite := map[string][]float64{}
-				siteBytes := map[string]float64{}
-				for k, v := range hosting {
-					site, domain, _ := strings.Cut(k, "|")
-					to := primary[site]
-					if own[domain] {
-						to = domain
-					}
-					if to == "" {
-						to = strings.TrimPrefix(domain, "www.")
-					}
-					bySite[to] = addTo(bySite[to], v)
-					if site != p { // the project's default site is usually the landing page
-						siteBytes[to] += sum(v)
-					}
-				}
-				app := f.cfg.Apps[p]
-				if app == "" {
-					best := -1.0
-					for d, b := range siteBytes {
-						if b > best || b == best && d < app {
-							app, best = d, b
-						}
-					}
-				}
-				if app == "" && len(pr.sites) > 0 {
-					app = primary[pr.sites[0].Name]
-				}
+// projectTraffic turns one project's metrics into rows: hosting bytes per domain, Cloud
+// Run requests per service, and sign-ins and saves on the project's app site.
+func (f *Fleet) projectTraffic(ctx context.Context, p string, pr *gcpWebProject, runDomain map[string]string, t *trafficTable) {
+	m := f.fetchProjectMetrics(ctx, p, pr)
+	bySite, app := f.hostingBySite(p, pr.sites, m.hosting)
+	for d, v := range bySite {
+		t.put(d, p, Series{Name: "served", Source: "Firebase Hosting", Daily: v, Bytes: true, Text: bytesStr(sum(v)) + " served"})
+	}
 
-				mu.Lock()
-				defer mu.Unlock()
-				for d, v := range bySite {
-					put(d, p, Series{Name: "served", Source: "Firebase Hosting", Daily: v, Bytes: true, Text: bytesStr(sum(v)) + " served"})
-				}
-				ok := map[string][]float64{}
-				for k, v := range runs {
-					svc, class, _ := strings.Cut(k, "|")
-					if class == "2xx" {
-						ok[svc] = addTo(ok[svc], v)
-					} else if ok[svc] == nil {
-						ok[svc] = make([]float64, len(v))
-					}
-				}
-				for svc, v := range ok {
-					site, name := runDomain[svc+" ("+p+")"], "requests"
-					if site == "" {
-						site, name = app, svc+" requests"
-					}
-					if site == "" {
-						site, name = svc+" (Cloud Run)", "requests"
-					}
-					put(site, p, Series{Name: name, Source: "Cloud Run", Daily: v, Text: compact(sum(v)) + plural(sum(v), " request", " requests")})
-				}
-				site := app
-				if site == "" {
-					site = p
-				}
-				if v := dau[""]; sum(v) > 0 || mau > 0 {
-					put(site, p, Series{Name: "signed in", Source: "Firebase Auth", Daily: v, Human: true,
-						Text: fmt.Sprintf("%.0f %s so far in %s", mau, plural(mau, "person", "people"), time.Now().Format("January"))})
-				}
-				if v := writes[""]; sum(v) > 0 {
-					put(site, p, Series{Name: "saves", Source: "Firestore", Daily: v, Human: true, Text: compact(sum(v)) + " documents saved"})
-				}
-			}()
+	ok := map[string][]float64{} // successful requests per service
+	for k, v := range m.runs {
+		svc, class, _ := strings.Cut(k, "|")
+		if class == "2xx" {
+			ok[svc] = addTo(ok[svc], v)
+		} else if ok[svc] == nil {
+			ok[svc] = make([]float64, len(v))
 		}
 	}
-
-	// Vercel Web Analytics.
-	if f.vercel.Token != "" {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			got, off, vnotes := f.vercelTraffic(ctx)
-			mu.Lock()
-			defer mu.Unlock()
-			notes = append(notes, vnotes...)
-			vercelOff = off
-			for d, s := range got {
-				put(d, "", s)
-			}
-		}()
+	for svc, v := range ok {
+		site, name := runDomain[svc+" ("+p+")"], "requests"
+		if site == "" {
+			site, name = app, svc+" requests"
+		}
+		if site == "" {
+			site, name = svc+" (Cloud Run)", "requests"
+		}
+		t.put(site, p, Series{Name: name, Source: "Cloud Run", Daily: v, Text: compact(sum(v)) + plural(sum(v), " request", " requests")})
 	}
 
-	// Search Console.
-	if f.gcp != nil {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			got, err := f.searchConsole(ctx)
-			mu.Lock()
-			defer mu.Unlock()
-			switch {
-			case err == errScope:
-				notes = append(notes, "Google search clicks need the Fleet sign-in redone with webmasters.readonly (see README)")
-			case err == errAPIOff:
-				notes = append(notes, "Google search clicks need the Search Console API turned on in "+f.cfg.QuotaProject)
-			case err != nil:
-				notes = append(notes, "Search Console: "+shortErr(err))
-			}
-			for d, s := range got {
-				put(d, "", s)
-			}
-		}()
+	site := app
+	if site == "" {
+		site = p
 	}
-	wg.Wait()
+	if v := m.dau[""]; sum(v) > 0 || m.mau > 0 {
+		t.put(site, p, Series{Name: "signed in", Source: "Firebase Auth", Daily: v, Human: true,
+			Text: fmt.Sprintf("%.0f %s so far in %s", m.mau, plural(m.mau, "person", "people"), time.Now().Format("January"))})
+	}
+	if v := m.writes[""]; sum(v) > 0 {
+		t.put(site, p, Series{Name: "saves", Source: "Firestore", Daily: v, Human: true, Text: compact(sum(v)) + " documents saved"})
+	}
+}
 
-	// Every site with a website gets a row, saying why when there's nothing to show.
+// hostingBySite folds Firebase Hosting bytes onto the domain each site serves: the default
+// *.web.app / *.firebaseapp.com addresses and redirects go to its main domain. It also
+// picks the project's app site (where sign-ins and saves are shown): fleet.json "apps",
+// else the busiest site other than the project's default one (usually the landing page).
+func (f *Fleet) hostingBySite(p string, sites []Resource, hosting map[string][]float64) (bySite map[string][]float64, app string) {
+	primary := map[string]string{}
+	own := map[string]bool{}
+	for _, s := range sites {
+		primary[s.Name] = strings.TrimPrefix(s.URL, "https://")
+		if len(s.Domains) > 0 {
+			primary[s.Name] = s.Domains[0]
+		}
+		for _, d := range s.Domains {
+			own[d] = true
+		}
+	}
+	bySite = map[string][]float64{}
+	siteBytes := map[string]float64{}
+	for k, v := range hosting {
+		site, domain, _ := strings.Cut(k, "|")
+		to := primary[site]
+		if own[domain] {
+			to = domain
+		}
+		if to == "" {
+			to = strings.TrimPrefix(domain, "www.")
+		}
+		bySite[to] = addTo(bySite[to], v)
+		if site != p {
+			siteBytes[to] += sum(v)
+		}
+	}
+	app = f.cfg.Apps[p]
+	if app == "" {
+		best := -1.0
+		for d, b := range siteBytes {
+			if b > best || b == best && d < app {
+				app, best = d, b
+			}
+		}
+	}
+	if app == "" && len(sites) > 0 {
+		app = primary[sites[0].Name]
+	}
+	return bySite, app
+}
+
+// searchTraffic adds Google search impressions and clicks per verified domain.
+func (f *Fleet) searchTraffic(ctx context.Context, t *trafficTable) {
+	got, err := f.searchConsole(ctx)
+	switch {
+	case err == errScope:
+		t.note("Google search clicks need the Fleet sign-in redone with webmasters.readonly (see README)")
+	case err == errAPIOff:
+		t.note("Google search clicks need the Search Console API turned on in " + f.cfg.QuotaProject)
+	case err != nil:
+		t.note("Search Console: " + shortErr(err))
+	}
+	for d, s := range got {
+		t.put(d, "", s)
+	}
+}
+
+// addQuietSites gives every domain with a website a row, saying why when there's nothing
+// to show.
+func (f *Fleet) addQuietSites(t *trafficTable, vercelOff map[string]bool) {
 	f.mu.Lock()
+	defer f.mu.Unlock()
+	t.mu.Lock()
+	defer t.mu.Unlock()
 	for _, d := range f.cfg.Domains {
 		info := f.domains[d.Name]
-		if info == nil || len(info.IPs) == 0 || rows[d.Name] != nil {
+		if info == nil || len(info.IPs) == 0 || t.rows[d.Name] != nil {
 			continue
 		}
 		note := "no traffic source"
@@ -383,23 +447,8 @@ func (f *Fleet) traffic(ctx context.Context, res []Resource) ([]Traffic, []strin
 		case strings.Contains(info.Host, "static IP") || strings.Contains(info.Host, "VM"):
 			note = "self-hosted: no request stats collected"
 		}
-		rows[d.Name] = &Traffic{Site: d.Name, Note: note}
+		t.rows[d.Name] = &Traffic{Site: d.Name, Note: note}
 	}
-	f.mu.Unlock()
-
-	out := make([]Traffic, 0, len(rows))
-	for _, r := range rows {
-		sort.SliceStable(r.Series, func(i, j int) bool { return seriesRank(r.Series[i]) < seriesRank(r.Series[j]) })
-		out = append(out, *r)
-	}
-	sort.Slice(out, func(i, j int) bool {
-		if (len(out[i].Series) > 0) != (len(out[j].Series) > 0) {
-			return len(out[i].Series) > 0
-		}
-		return out[i].Site < out[j].Site
-	})
-	sort.Strings(notes)
-	return out, notes
 }
 
 // seriesRank: people first, then search, then raw traffic.

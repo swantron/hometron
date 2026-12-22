@@ -108,39 +108,11 @@ func (f *Fleet) checkAll(ctx context.Context, now time.Time) {
 		}
 	}
 	targets := f.targets()
-	type result struct {
-		name, url, err string
-		status, ms     int
-		certDays       *int
-	}
-	results := make(chan result, len(targets))
+	results := make(chan siteResult, len(targets))
 	for name, u := range targets {
-		go func() {
-			r := result{name: name, url: u}
-			start := time.Now()
-			req, _ := http.NewRequestWithContext(ctx, "GET", u, nil)
-			req.Header.Set("User-Agent", "hometron-fleet-check/1")
-			resp, err := siteClient.Do(req)
-			r.ms = int(time.Since(start).Milliseconds())
-			if err != nil {
-				r.err = err.Error()
-				if i := strings.LastIndex(r.err, ": "); i > 0 {
-					r.err = r.err[i+2:]
-				}
-			} else {
-				io.Copy(io.Discard, io.LimitReader(resp.Body, 256<<10))
-				resp.Body.Close()
-				r.status = resp.StatusCode
-				if resp.TLS != nil && len(resp.TLS.PeerCertificates) > 0 {
-					d := int(time.Until(resp.TLS.PeerCertificates[0].NotAfter).Hours() / 24)
-					r.certDays = &d
-				}
-			}
-			results <- r
-		}()
+		go func() { results <- checkSite(ctx, name, u) }()
 	}
-	sample := fleetSample{T: now.Truncate(time.Second), R: map[string]int{}}
-	var rs []result
+	var rs []siteResult
 	for range targets {
 		r := <-results
 		if ctx.Err() != nil {
@@ -148,9 +120,10 @@ func (f *Fleet) checkAll(ctx context.Context, now time.Time) {
 		}
 		rs = append(rs, r)
 	}
+
 	down := 0
 	for _, r := range rs {
-		if r.err != "" || r.status >= 500 {
+		if !r.up() {
 			down++
 		}
 	}
@@ -164,49 +137,98 @@ func (f *Fleet) checkAll(ctx context.Context, now time.Time) {
 		log.Printf("fleet: %d of %d sites failed while this server's connection was losing pings; not counted", down, len(rs))
 		return
 	}
+
+	sample := fleetSample{T: now.Truncate(time.Second), R: map[string]int{}}
 	for _, r := range rs {
-		up := r.err == "" && r.status < 500
-		f.mu.Lock()
-		s := f.sites[r.name]
-		if s == nil {
-			s = &siteState{Name: r.name, Up: true, Since: now}
-			f.sites[r.name] = s
-		}
-		s.URL, s.Status, s.Ms, s.Error, s.Checked = r.url, r.status, r.ms, r.err, now
-		if r.certDays != nil {
-			s.CertDays = r.certDays
-		}
-		if up {
-			sample.R[r.name] = r.ms
-			if s.alerted {
-				f.post(now, r.name, r.name+" is back (down "+durWords(now.Sub(s.Since))+")")
-				s.alerted = false
-			}
-			if !s.Up {
-				s.Since = now
-			}
-			s.Up, s.fails = true, 0
-		} else {
-			sample.R[r.name] = -1
-			s.fails++
-			if s.Up {
-				s.Up, s.Since = false, now
-			}
-			if s.fails == 3 && !s.alerted { // three minutes in a row
-				why := r.err
-				if why == "" {
-					why = "HTTP " + strconv.Itoa(r.status)
-				}
-				f.post(now, r.name, r.name+" is down ("+why+")")
-				s.alerted = true
-			}
-		}
-		if s.CertDays != nil && *s.CertDays < 14 && now.Sub(s.certWarn) > 24*time.Hour {
-			f.post(now, r.name, fmt.Sprintf("%s: TLS certificate expires in %d days", r.name, *s.CertDays))
-			s.certWarn = now
-		}
-		f.mu.Unlock()
+		sample.R[r.name] = f.record(r, now)
 	}
+	f.keepSample(sample, now)
+	f.checkDomainExpiry(now)
+}
+
+// siteResult is one fetch of one site.
+type siteResult struct {
+	name, url, err string
+	status, ms     int
+	certDays       *int // days until the TLS certificate expires
+}
+
+// up: answered without a server error (a 404 is still up).
+func (r siteResult) up() bool { return r.err == "" && r.status < 500 }
+
+func checkSite(ctx context.Context, name, u string) siteResult {
+	r := siteResult{name: name, url: u}
+	start := time.Now()
+	req, _ := http.NewRequestWithContext(ctx, "GET", u, nil)
+	req.Header.Set("User-Agent", "hometron-fleet-check/1")
+	resp, err := siteClient.Do(req)
+	r.ms = int(time.Since(start).Milliseconds())
+	if err != nil {
+		r.err = err.Error()
+		if i := strings.LastIndex(r.err, ": "); i > 0 {
+			r.err = r.err[i+2:]
+		}
+		return r
+	}
+	io.Copy(io.Discard, io.LimitReader(resp.Body, 256<<10))
+	resp.Body.Close()
+	r.status = resp.StatusCode
+	if resp.TLS != nil && len(resp.TLS.PeerCertificates) > 0 {
+		d := int(time.Until(resp.TLS.PeerCertificates[0].NotAfter).Hours() / 24)
+		r.certDays = &d
+	}
+	return r
+}
+
+// record updates a site's state from one result and posts its alerts: down after three
+// failed minutes in a row, back, and a certificate expiring within 14 days (once a day).
+// It returns the sample value: response time, or -1 for down.
+func (f *Fleet) record(r siteResult, now time.Time) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	s := f.sites[r.name]
+	if s == nil {
+		s = &siteState{Name: r.name, Up: true, Since: now}
+		f.sites[r.name] = s
+	}
+	s.URL, s.Status, s.Ms, s.Error, s.Checked = r.url, r.status, r.ms, r.err, now
+	if r.certDays != nil {
+		s.CertDays = r.certDays
+	}
+	ms := r.ms
+	if r.up() {
+		if s.alerted {
+			f.post(now, r.name, r.name+" is back (down "+durWords(now.Sub(s.Since))+")")
+			s.alerted = false
+		}
+		if !s.Up {
+			s.Since = now
+		}
+		s.Up, s.fails = true, 0
+	} else {
+		ms = -1
+		s.fails++
+		if s.Up {
+			s.Up, s.Since = false, now
+		}
+		if s.fails == 3 && !s.alerted { // three minutes in a row
+			why := r.err
+			if why == "" {
+				why = "HTTP " + strconv.Itoa(r.status)
+			}
+			f.post(now, r.name, r.name+" is down ("+why+")")
+			s.alerted = true
+		}
+	}
+	if s.CertDays != nil && *s.CertDays < 14 && now.Sub(s.certWarn) > 24*time.Hour {
+		f.post(now, r.name, fmt.Sprintf("%s: TLS certificate expires in %d days", r.name, *s.CertDays))
+		s.certWarn = now
+	}
+	return ms
+}
+
+// keepSample adds a minute's results to the 7-day history and the on-disk log.
+func (f *Fleet) keepSample(sample fleetSample, now time.Time) {
 	f.mu.Lock()
 	f.history = append(f.history, sample)
 	cut := 0
@@ -221,7 +243,6 @@ func (f *Fleet) checkAll(ctx context.Context, now time.Time) {
 			fh.Close()
 		}
 	}
-	f.checkDomainExpiry(now)
 }
 
 func (f *Fleet) post(now time.Time, name, text string) {
