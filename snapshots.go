@@ -5,6 +5,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"sync"
@@ -78,4 +80,46 @@ func (s *Snapshots) Save(deviceID string, jpeg []byte, at time.Time) (Snapshot, 
 	b, _ := json.MarshalIndent(s.idx, "", " ")
 	s.mu.Unlock()
 	return snap, os.WriteFile(filepath.Join(s.dir, "snapshots.json"), b, 0o600)
+}
+
+// routes serves the per-camera stills, and takes frames the browser grabs from a live
+// stream. Only cameras the Nest provider owns can take one.
+func (snaps *Snapshots) routes(mux *http.ServeMux, nest Provider, events *Events) {
+	mux.HandleFunc("GET /api/snapshots", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, snaps.All())
+	})
+
+	// The browser uploads a frame grabbed from a live stream. A cross-site page can't send
+	// image/jpeg without a CORS preflight, which we never answer, so the type check plus
+	// Origin check keeps this same-origin like the command route.
+	mux.HandleFunc("POST /api/devices/{id}/snapshot", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Content-Type") != "image/jpeg" || !originOK(r) {
+			http.Error(w, "cross-origin request refused", http.StatusForbidden)
+			return
+		}
+		id := r.PathValue("id")
+		if !nest.Owns(r.Context(), id) {
+			http.NotFound(w, r)
+			return
+		}
+		b, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxSnapshot))
+		if err != nil || !isJPEG(b) {
+			http.Error(w, "expected a JPEG under 3 MB", http.StatusBadRequest)
+			return
+		}
+		now := time.Now()
+		// ?event= also makes this frame the picture for a person event that came without one.
+		if evID := r.URL.Query().Get("event"); evID != "" {
+			if _, err := events.Attach(evID, id, b, now); err != nil {
+				http.Error(w, "that event can't take a picture (wrong camera, too old, or already has one)", http.StatusConflict)
+				return
+			}
+		}
+		snap, err := snaps.Save(id, b, now)
+		if err != nil {
+			httpErr(w, err)
+			return
+		}
+		writeJSON(w, snap)
+	})
 }

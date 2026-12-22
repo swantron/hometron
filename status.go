@@ -547,3 +547,29 @@ func (in *Internet) explainPast() {
 	in.save()
 	in.mu.Unlock()
 }
+
+// routes takes speed tests run in the browser (the server's own Wi-Fi is too weak to
+// measure the internet), so the dashboard keeps a history.
+func (in *Internet) routes(mux *http.ServeMux) {
+	mux.HandleFunc("POST /api/internet/speed", func(w http.ResponseWriter, r *http.Request) {
+		var sp Speed
+		if !sameOrigin(r) || json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&sp) != nil {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		if in == nil {
+			http.NotFound(w, r)
+			return
+		}
+		if sp.Down <= 0 || sp.Down > 100000 || sp.Up < 0 || sp.Up > 100000 || sp.PingMs < 0 || sp.PingMs > 10000 {
+			http.Error(w, "speeds out of range", http.StatusBadRequest)
+			return
+		}
+		if len(sp.Where) > 60 {
+			sp.Where = sp.Where[:60]
+		}
+		sp.At, sp.By = time.Now(), shortUA(r.UserAgent())
+		in.RecordSpeed(sp)
+		writeJSON(w, sp)
+	})
+}

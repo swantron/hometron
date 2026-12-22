@@ -636,3 +636,32 @@ func (c *Caster) Say(ctx context.Context, speakers []string, text string) error 
 	}
 	return errors.Join(errs...)
 }
+
+// routes serves a test ring of the doorbell chime (to check volume and placement) and
+// the list of speakers found on the network.
+func (c *Caster) routes(mux *http.ServeMux) {
+	mux.HandleFunc("POST /api/chime/test", func(w http.ResponseWriter, r *http.Request) {
+		if !sameOrigin(r) {
+			http.Error(w, "cross-origin request refused", http.StatusForbidden)
+			return
+		}
+		if c == nil {
+			http.Error(w, "no speakers set up (cast.json)", http.StatusNotFound)
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
+		defer cancel()
+		if err := c.Ring(ctx); err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		writeJSON(w, map[string]bool{"ok": true})
+	})
+	mux.HandleFunc("GET /api/chime/speakers", func(w http.ResponseWriter, r *http.Request) {
+		if c == nil {
+			writeJSON(w, map[string]string{})
+			return
+		}
+		writeJSON(w, c.Speakers(r.Context()))
+	})
+}

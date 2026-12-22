@@ -264,8 +264,9 @@ type Provider interface {
 
 `nest` wraps the SDM API; `Tailwind` (`tailwind.go`) is a self-contained example of a second one:
 a config file, a poll loop that posts state changes to the feed with `events.Post`, and an allow-list
-of commands. To add something new, write a provider, register it in `main`, give its devices their
-own `kind`, and add a card for that kind in `web/index.html`.
+of commands. To add something new, write a provider, register it in `startDevices` (`main.go`), give its devices their
+own `kind`, and add a card for that kind in `web/assets/house.js`. Its HTTP endpoints, if any, go in a
+`routes` method on the provider, registered from `Home.routes` or `routes` in `main.go`.
 
 ## Gotchas found along the way
 

@@ -3,7 +3,9 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log"
+	"net/http"
 	"os"
 	"path/filepath"
 	"sort"
@@ -373,4 +375,51 @@ func short(id string) string {
 		return id[:8]
 	}
 	return id
+}
+
+// routes serves the activity feed, its live stream (Server-Sent Events), and saved
+// clips and pictures from mediaDir.
+func (events *Events) routes(mux *http.ServeMux, mediaDir string) {
+	mux.HandleFunc("GET /api/events", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, events.Recent())
+	})
+
+	mux.HandleFunc("GET /api/events/stream", func(w http.ResponseWriter, r *http.Request) {
+		fl, ok := w.(http.Flusher)
+		if !ok {
+			http.Error(w, "streaming unsupported", http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Header().Set("Cache-Control", "no-cache")
+		ch, done := events.Subscribe()
+		defer done()
+		ping := time.NewTicker(25 * time.Second)
+		defer ping.Stop()
+		fmt.Fprint(w, ": hello\n\n")
+		fl.Flush()
+		for {
+			select {
+			case <-r.Context().Done():
+				return
+			case ev := <-ch:
+				b, _ := json.Marshal(ev)
+				fmt.Fprintf(w, "data: %s\n\n", b)
+				fl.Flush()
+			case <-ping.C:
+				fmt.Fprint(w, ": ping\n\n")
+				fl.Flush()
+			}
+		}
+	})
+
+	mux.HandleFunc("GET /media/{name}", func(w http.ResponseWriter, r *http.Request) {
+		name := r.PathValue("name")
+		if name != filepath.Base(name) || strings.HasPrefix(name, ".") || strings.HasSuffix(name, ".json") || strings.HasSuffix(name, ".jsonl") {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Cache-Control", "private, max-age=86400")
+		http.ServeFile(w, r, filepath.Join(mediaDir, name))
+	})
 }

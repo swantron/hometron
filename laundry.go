@@ -491,3 +491,15 @@ func quietHours(spec string, now time.Time) bool {
 	}
 	return m >= a || m < b
 }
+
+// routes serves "Moved it": the washer load was taken out, so skip the reminder.
+func (l *Laundry) routes(mux *http.ServeMux) {
+	mux.HandleFunc("POST /api/laundry/emptied", func(w http.ResponseWriter, r *http.Request) {
+		if !sameOrigin(r) || l == nil {
+			http.Error(w, "no", http.StatusBadRequest)
+			return
+		}
+		l.Emptied()
+		writeJSON(w, map[string]bool{"ok": true})
+	})
+}

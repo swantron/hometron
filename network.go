@@ -582,3 +582,22 @@ func parseManuf(r io.Reader) map[string]string {
 	}
 	return m
 }
+
+// routes serves the latest LAN scan (with the household's names applied) and a rescan.
+func (lan *Network) routes(mux *http.ServeMux, names *Names) {
+	mux.HandleFunc("GET /api/network", func(w http.ResponseWriter, r *http.Request) {
+		s := lan.Last()
+		if s.At.IsZero() {
+			s = lan.Scan(r.Context())
+		}
+		writeJSON(w, names.Apply(s))
+	})
+
+	mux.HandleFunc("POST /api/network/scan", func(w http.ResponseWriter, r *http.Request) {
+		if !sameOrigin(r) {
+			http.Error(w, "cross-origin request refused", http.StatusForbidden)
+			return
+		}
+		writeJSON(w, names.Apply(lan.Scan(r.Context())))
+	})
+}

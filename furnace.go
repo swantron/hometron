@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"math"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -354,3 +355,15 @@ func heatTrend(days []DayHeat) *HeatTrend {
 }
 
 func round10(v float64) float64 { return math.Round(v*10) / 10 }
+
+// routes serves "Changed it": a new furnace filter went in; restart the run-hours count.
+func (f *Furnace) routes(mux *http.ServeMux) {
+	mux.HandleFunc("POST /api/furnace/filter", func(w http.ResponseWriter, r *http.Request) {
+		if !sameOrigin(r) || f == nil {
+			http.Error(w, "no", http.StatusBadRequest)
+			return
+		}
+		f.FilterChanged(time.Now())
+		writeJSON(w, f.View())
+	})
+}

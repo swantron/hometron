@@ -407,3 +407,51 @@ func pushKeys(shared, authSecret, uaPub, asPub, salt []byte) (cek, nonce []byte,
 	nonce, err = hkdf.Expand(sha256.New, prk, "Content-Encoding: nonce\x00", 12)
 	return cek, nonce, err
 }
+
+// routes serves the push-alert endpoints: the server's public key, (un)subscribing a
+// browser, and a test message.
+func (push *Push) routes(mux *http.ServeMux) {
+	mux.HandleFunc("GET /api/push/key", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, map[string]string{"publicKey": push.PublicKey()})
+	})
+	mux.HandleFunc("POST /api/push/subscribe", func(w http.ResponseWriter, r *http.Request) {
+		var s PushSub
+		if !sameOrigin(r) || json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<10)).Decode(&s) != nil {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		s.Label = shortUA(r.UserAgent())
+		if err := push.Subscribe(s); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		writeJSON(w, map[string]any{"ok": true, "kinds": s.Kinds})
+	})
+	mux.HandleFunc("POST /api/push/unsubscribe", func(w http.ResponseWriter, r *http.Request) {
+		var s struct{ Endpoint string }
+		if !sameOrigin(r) || json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<10)).Decode(&s) != nil {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		push.Unsubscribe(s.Endpoint)
+		writeJSON(w, map[string]bool{"ok": true})
+	})
+	mux.HandleFunc("POST /api/push/test", func(w http.ResponseWriter, r *http.Request) {
+		var s struct{ Endpoint string }
+		if !sameOrigin(r) || json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<10)).Decode(&s) != nil {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		sub, ok := push.Get(s.Endpoint)
+		if !ok {
+			http.Error(w, "not subscribed", http.StatusNotFound)
+			return
+		}
+		err := push.Send(r.Context(), sub, PushMessage{Title: "hometron", Body: "Alerts are working on this device.", Tag: "test", URL: "/", Time: time.Now().UnixMilli()})
+		if err != nil {
+			httpErr(w, err)
+			return
+		}
+		writeJSON(w, map[string]bool{"ok": true})
+	})
+}

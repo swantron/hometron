@@ -822,3 +822,65 @@ func (st *SmartThings) noteAlive(a Alive) {
 	}
 	st.alive = a
 }
+
+// routes serves SmartThings sign-in: the OAuth connect/callback pair (OAuth app setups
+// only), and opening the Chrome sign-in window on the server's own screen (for Screen
+// Sharing).
+func (st *SmartThings) routes(mux *http.ServeMux) {
+	// The redirect URI must match one registered with the app; it defaults to this
+	// server's own callback address.
+	redirect := func(r *http.Request) string {
+		if st.cfg.RedirectURI != "" {
+			return st.cfg.RedirectURI
+		}
+		scheme, host := "http", r.Host
+		if isLoopback(r.RemoteAddr) && r.Header.Get("X-Forwarded-Host") != "" {
+			scheme, host = "https", r.Header.Get("X-Forwarded-Host")
+		}
+		return scheme + "://" + host + "/smartthings/callback"
+	}
+	mux.HandleFunc("GET /smartthings/connect", func(w http.ResponseWriter, r *http.Request) {
+		if st == nil {
+			http.Error(w, "SmartThings isn't set up (smartthings.json)", http.StatusNotFound)
+			return
+		}
+		u, err := st.ConnectURL(redirect(r))
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		http.Redirect(w, r, u, http.StatusFound)
+	})
+	mux.HandleFunc("GET /smartthings/callback", func(w http.ResponseWriter, r *http.Request) {
+		if st == nil {
+			http.NotFound(w, r)
+			return
+		}
+		q := r.URL.Query()
+		if e := q.Get("error"); e != "" {
+			http.Error(w, "SmartThings sign-in was cancelled: "+e, http.StatusBadRequest)
+			return
+		}
+		if err := st.Finish(r.Context(), q.Get("code"), q.Get("state"), redirect(r)); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		go st.poll(context.Background(), time.Now())
+		http.Redirect(w, r, "/", http.StatusFound)
+	})
+	mux.HandleFunc("POST /api/smartthings/signin", func(w http.ResponseWriter, r *http.Request) {
+		if !sameOrigin(r) {
+			http.Error(w, "cross-origin request refused", http.StatusForbidden)
+			return
+		}
+		if st == nil {
+			http.NotFound(w, r)
+			return
+		}
+		if err := st.SignIn(); err != nil {
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
+		}
+		writeJSON(w, map[string]bool{"ok": true})
+	})
+}

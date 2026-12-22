@@ -1,8 +1,6 @@
 package main
 
 import (
-	"context"
-	"encoding/json"
 	"net/http"
 	"strconv"
 	"time"
@@ -118,6 +116,9 @@ func (h *Home) view(hours int) homeView {
 	return v
 }
 
+// routes serves the "house at a glance" data and network health, and has each optional
+// part register its own endpoints. Every part answers even when it isn't set up (nil),
+// so the dashboard can tell "not configured" from "broken".
 func (h *Home) routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/home", func(w http.ResponseWriter, r *http.Request) {
 		hours, _ := strconv.Atoi(r.URL.Query().Get("hours"))
@@ -126,125 +127,6 @@ func (h *Home) routes(mux *http.ServeMux) {
 		}
 		writeJSON(w, h.view(hours))
 	})
-
-	// A speed test run in the browser (the server's own Wi-Fi is too weak to measure the
-	// internet), reported here so the dashboard keeps a history.
-	mux.HandleFunc("POST /api/internet/speed", func(w http.ResponseWriter, r *http.Request) {
-		var sp Speed
-		if !sameOrigin(r) || json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&sp) != nil {
-			http.Error(w, "bad request", http.StatusBadRequest)
-			return
-		}
-		if h == nil || h.Internet == nil {
-			http.NotFound(w, r)
-			return
-		}
-		if sp.Down <= 0 || sp.Down > 100000 || sp.Up < 0 || sp.Up > 100000 || sp.PingMs < 0 || sp.PingMs > 10000 {
-			http.Error(w, "speeds out of range", http.StatusBadRequest)
-			return
-		}
-		if len(sp.Where) > 60 {
-			sp.Where = sp.Where[:60]
-		}
-		sp.At, sp.By = time.Now(), shortUA(r.UserAgent())
-		h.Internet.RecordSpeed(sp)
-		writeJSON(w, sp)
-	})
-
-	// SmartThings sign-in (OAuth app setups only). The redirect URI must match one
-	// registered with the app; it defaults to this server's own callback address.
-	stRedirect := func(r *http.Request) string {
-		if h.SmartThings.cfg.RedirectURI != "" {
-			return h.SmartThings.cfg.RedirectURI
-		}
-		scheme, host := "http", r.Host
-		if isLoopback(r.RemoteAddr) && r.Header.Get("X-Forwarded-Host") != "" {
-			scheme, host = "https", r.Header.Get("X-Forwarded-Host")
-		}
-		return scheme + "://" + host + "/smartthings/callback"
-	}
-	mux.HandleFunc("GET /smartthings/connect", func(w http.ResponseWriter, r *http.Request) {
-		if h == nil || h.SmartThings == nil {
-			http.Error(w, "SmartThings isn't set up (smartthings.json)", http.StatusNotFound)
-			return
-		}
-		u, err := h.SmartThings.ConnectURL(stRedirect(r))
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-		http.Redirect(w, r, u, http.StatusFound)
-	})
-	mux.HandleFunc("GET /smartthings/callback", func(w http.ResponseWriter, r *http.Request) {
-		if h == nil || h.SmartThings == nil {
-			http.NotFound(w, r)
-			return
-		}
-		q := r.URL.Query()
-		if e := q.Get("error"); e != "" {
-			http.Error(w, "SmartThings sign-in was cancelled: "+e, http.StatusBadRequest)
-			return
-		}
-		if err := h.SmartThings.Finish(r.Context(), q.Get("code"), q.Get("state"), stRedirect(r)); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-		go h.SmartThings.poll(context.Background(), time.Now())
-		http.Redirect(w, r, "/", http.StatusFound)
-	})
-
-	// Opens the Chrome sign-in window on the server's own screen (for Screen Sharing).
-	mux.HandleFunc("POST /api/smartthings/signin", func(w http.ResponseWriter, r *http.Request) {
-		if !sameOrigin(r) {
-			http.Error(w, "cross-origin request refused", http.StatusForbidden)
-			return
-		}
-		if h == nil || h.SmartThings == nil {
-			http.NotFound(w, r)
-			return
-		}
-		if err := h.SmartThings.SignIn(); err != nil {
-			http.Error(w, err.Error(), http.StatusConflict)
-			return
-		}
-		writeJSON(w, map[string]bool{"ok": true})
-	})
-
-	// "Changed it": a new furnace filter went in; restart the run-hours count.
-	mux.HandleFunc("POST /api/furnace/filter", func(w http.ResponseWriter, r *http.Request) {
-		if !sameOrigin(r) || h == nil || h.Furnace == nil {
-			http.Error(w, "no", http.StatusBadRequest)
-			return
-		}
-		h.Furnace.FilterChanged(time.Now())
-		writeJSON(w, h.Furnace.View())
-	})
-
-	// "Moved it": the washer load was taken out, so skip the reminder.
-	mux.HandleFunc("POST /api/laundry/emptied", func(w http.ResponseWriter, r *http.Request) {
-		if !sameOrigin(r) || h == nil || h.Laundry == nil {
-			http.Error(w, "no", http.StatusBadRequest)
-			return
-		}
-		h.Laundry.Emptied()
-		writeJSON(w, map[string]bool{"ok": true})
-	})
-	mux.HandleFunc("GET /api/fleet", func(w http.ResponseWriter, r *http.Request) {
-		if h == nil || h.Fleet == nil {
-			writeJSON(w, map[string]any{"setup": true})
-			return
-		}
-		writeJSON(w, h.Fleet.View())
-	})
-	mux.HandleFunc("POST /api/fleet/refresh", func(w http.ResponseWriter, r *http.Request) {
-		if !sameOrigin(r) || h == nil || h.Fleet == nil {
-			http.Error(w, "no", http.StatusBadRequest)
-			return
-		}
-		h.Fleet.Refresh()
-		writeJSON(w, map[string]bool{"ok": true})
-	})
-
 	mux.HandleFunc("GET /api/network/health", func(w http.ResponseWriter, r *http.Request) {
 		out := struct {
 			Net      *NetHealthView `json:"net,omitempty"`
@@ -261,30 +143,14 @@ func (h *Home) routes(mux *http.ServeMux) {
 		writeJSON(w, out)
 	})
 
-	// Plays the doorbell chime on the configured speakers, to check volume and placement.
-	mux.HandleFunc("POST /api/chime/test", func(w http.ResponseWriter, r *http.Request) {
-		if !sameOrigin(r) {
-			http.Error(w, "cross-origin request refused", http.StatusForbidden)
-			return
-		}
-		if h == nil || h.Caster == nil {
-			http.Error(w, "no speakers set up (cast.json)", http.StatusNotFound)
-			return
-		}
-		ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
-		defer cancel()
-		if err := h.Caster.Ring(ctx); err != nil {
-			http.Error(w, err.Error(), http.StatusBadGateway)
-			return
-		}
-		writeJSON(w, map[string]bool{"ok": true})
-	})
-
-	mux.HandleFunc("GET /api/chime/speakers", func(w http.ResponseWriter, r *http.Request) {
-		if h == nil || h.Caster == nil {
-			writeJSON(w, map[string]string{})
-			return
-		}
-		writeJSON(w, h.Caster.Speakers(r.Context()))
-	})
+	var parts Home
+	if h != nil {
+		parts = *h
+	}
+	parts.Internet.routes(mux)
+	parts.SmartThings.routes(mux)
+	parts.Furnace.routes(mux)
+	parts.Laundry.routes(mux)
+	parts.Fleet.routes(mux)
+	parts.Caster.routes(mux)
 }
