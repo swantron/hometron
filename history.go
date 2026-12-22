@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"io"
 	"log"
+	"math"
 	"os"
 	"path/filepath"
 	"sync"
@@ -35,6 +36,9 @@ type History struct {
 	poke chan struct{}
 	mu   sync.Mutex
 	last Sample
+
+	// onSample, if set, runs after each thermostat reading (the furnace watch).
+	onSample func(d deviceView, now time.Time)
 }
 
 func newHistory(stateDir string, devices func(context.Context) ([]deviceView, error), outdoor func() *float64) *History {
@@ -88,6 +92,9 @@ func (h *History) sample(ctx context.Context) {
 			s.OutF = h.outdoor()
 		}
 		h.record(s)
+		if h.onSample != nil {
+			h.onSample(d, s.T)
+		}
 		return // one thermostat in this house
 	}
 }
@@ -186,6 +193,7 @@ type DayHeat struct {
 	CoolMin int      `json:"coolMin"`
 	OutLo   *float64 `json:"outLo,omitempty"`
 	OutHi   *float64 `json:"outHi,omitempty"`
+	HDD     *float64 `json:"hdd,omitempty"` // heating degree-days (base 65°F), from the outdoor low and high
 }
 
 // Daily rolls samples into the last days local midnights, ending today. Oldest first.
@@ -220,6 +228,9 @@ func Daily(samples []Sample, days int, now time.Time) []DayHeat {
 		}
 		if seen {
 			d.OutLo, d.OutHi = &lo, &hi
+			hdd, _ := degreeDays(d)
+			hdd = math.Round(hdd*10) / 10
+			d.HDD = &hdd
 		}
 		out[i] = d
 	}

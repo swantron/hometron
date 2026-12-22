@@ -56,7 +56,9 @@ func main() {
 
 	lan := newNetwork(*state)
 	home := &Home{Printer: newPrinter(*state, lan), Internet: newInternet(*state, events), Net: newNetWatch(*state, lan, events)}
-	lan.OnScan = home.Net.OnScan // set before the first scan
+	names := loadNames(*state)
+	home.Presence = newPresence(*state, names, events, home.Net.OnHomeNet)
+	lan.OnScan = func(s NetScan) { home.Net.OnScan(s); home.Presence.OnScan(s) } // set before the first scan
 	home.Internet.blame = home.Net.Blame
 	go lan.Run(ctx, 10*time.Minute)
 	go home.Printer.Run(ctx)
@@ -68,13 +70,19 @@ func main() {
 	}
 	var outdoor func() *float64
 	if home.Weather != nil {
+		home.Weather.events = events
 		go home.Weather.Run(ctx)
 		outdoor = home.Weather.OutdoorF
 	}
 	home.Net.outdoor = outdoor
 	nestP := nest{sdm}
 	home.History = newHistory(*state, nestP.Devices, outdoor)
-	go home.History.Run(ctx, sdm.Invalidate)
+	if home.Furnace, err = loadFurnace(*state, home.History.Read, events); err != nil {
+		log.Fatalf("furnace: %v", err)
+	}
+	home.Furnace.empty = home.Presence.Empty
+	home.History.onSample = home.Furnace.Check
+	// home.Furnace.say is set below, once the speakers are known.
 
 	if !*noEvents {
 		ps := newPubSub(g, *topic, *sub)
@@ -160,10 +168,20 @@ func main() {
 		laundry.SetReminder(rc, *state, say)
 	}
 
+	if home.Caster != nil {
+		home.Furnace.quiet = "21:00-08:00"
+		if c := home.Caster.cfg.Laundry; c != nil && c.Quiet != "" {
+			home.Furnace.quiet = c.Quiet // the household's one idea of quiet hours
+		}
+		home.Furnace.say = func(ctx context.Context, text string) error { return home.Caster.Say(ctx, nil, text) }
+	}
+	go home.History.Run(ctx, sdm.Invalidate) // after the furnace watch is fully wired
+
 	push, err := loadPush(*state)
 	if err != nil {
 		log.Fatalf("push: %v", err)
 	}
+	push.empty = home.Presence.Empty
 	events.OnAlert = func(ev Event) {
 		if home.Caster != nil {
 			go home.Caster.OnEvent(ev)
@@ -182,7 +200,6 @@ func main() {
 	}
 
 	mediaDir := filepath.Join(*state, "events")
-	names := loadNames(*state)
 	srv := &http.Server{Handler: routes(providers, events, lan, newSnapshots(mediaDir), push, home, mediaDir, names)}
 	go func() {
 		<-ctx.Done()

@@ -21,6 +21,8 @@ type Home struct {
 	SmartThings *SmartThings
 	Fleet       *Fleet
 	Laundry     *Laundry
+	Furnace     *Furnace
+	Presence    *Presence
 }
 
 type homeView struct {
@@ -30,17 +32,20 @@ type homeView struct {
 	Printer    *PrinterView   `json:"printer,omitempty"`
 	Internet   *InternetState `json:"internet,omitempty"`
 	Net        *NetHealthView `json:"net,omitempty"`
+	Presence   *PresenceView  `json:"presence,omitempty"`
 	Chime      bool           `json:"chime,omitempty"` // speakers ring for the doorbell
 	Setup      []string       `json:"setup,omitempty"` // what isn't configured yet
 }
 
 type thermoHistory struct {
-	Samples       []Sample  `json:"samples"`
-	HeatToday     int       `json:"heatTodayMin"`
-	CoolToday     int       `json:"coolTodayMin"`
-	HeatYesterday int       `json:"heatYesterdayMin"`
-	CoolYesterday int       `json:"coolYesterdayMin"`
-	Days          []DayHeat `json:"days,omitempty"`
+	Samples       []Sample     `json:"samples"`
+	HeatToday     int          `json:"heatTodayMin"`
+	CoolToday     int          `json:"coolTodayMin"`
+	HeatYesterday int          `json:"heatYesterdayMin"`
+	CoolYesterday int          `json:"coolYesterdayMin"`
+	Days          []DayHeat    `json:"days,omitempty"`
+	Trend         *HeatTrend   `json:"trend,omitempty"`   // heat per degree-day, this week vs last
+	Furnace       *FurnaceView `json:"furnace,omitempty"` // problem watch + filter hours
 }
 
 type calendarView struct {
@@ -77,6 +82,11 @@ func (h *Home) view(hours int) homeView {
 		th.HeatToday, th.CoolToday = int(ht.Minutes()), int(ct.Minutes())
 		th.HeatYesterday, th.CoolYesterday = int(hy.Minutes()), int(cy.Minutes())
 		th.Days = Daily(all, 30, now)
+		th.Trend = heatTrend(th.Days)
+		if h.Furnace != nil {
+			f := h.Furnace.View()
+			th.Furnace = &f
+		}
 		v.Thermostat = th
 	}
 	if h.Calendar != nil {
@@ -95,6 +105,10 @@ func (h *Home) view(hours int) homeView {
 	if h.Net != nil {
 		n := h.Net.View(false)
 		v.Net = &n
+	}
+	if h.Presence != nil {
+		p := h.Presence.View()
+		v.Presence = &p
 	}
 	if h.Caster != nil {
 		v.Chime = true
@@ -194,6 +208,16 @@ func (h *Home) routes(mux *http.ServeMux) {
 			return
 		}
 		writeJSON(w, map[string]bool{"ok": true})
+	})
+
+	// "Changed it": a new furnace filter went in; restart the run-hours count.
+	mux.HandleFunc("POST /api/furnace/filter", func(w http.ResponseWriter, r *http.Request) {
+		if !sameOrigin(r) || h == nil || h.Furnace == nil {
+			http.Error(w, "no", http.StatusBadRequest)
+			return
+		}
+		h.Furnace.FilterChanged(time.Now())
+		writeJSON(w, h.Furnace.View())
 	})
 
 	// "Moved it": the washer load was taken out, so skip the reminder.

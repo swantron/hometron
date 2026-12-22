@@ -827,6 +827,14 @@ func (w *NetWatch) Blame(start, end time.Time) (why string, local bool) {
 	return why, isLocal[why]
 }
 
+// OnHomeNet reports whether a scan with this gateway was taken from the house's own Wi-Fi.
+// Until the home gateway is learned, every network counts.
+func (w *NetWatch) OnHomeNet(gw string) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.home == "" || gw == "" || gw == w.home
+}
+
 // trackGateway notices the server moving off the home network (it joined some other
 // Wi-Fi) and coming back, and says so in the feed: while it's away hometron can't see
 // the house's devices, the Google Wifi units, or the chime speaker.

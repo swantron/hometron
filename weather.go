@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 )
@@ -32,6 +33,25 @@ type Weather struct {
 	updated    time.Time
 	forecastAt time.Time
 	err        string
+
+	// Active NWS alerts (watches, warnings, advisories) for the house's point.
+	events     *Events              // warnings and watches go in the feed (and to phones)
+	alertsPath string               // <state>/weather-alerts.json: alert ids already announced
+	alerts     []WeatherAlert       // active now
+	seenAlerts map[string]time.Time // id -> when first seen
+}
+
+// WeatherAlert is one active NWS alert, trimmed for the card.
+type WeatherAlert struct {
+	ID          string    `json:"id"`
+	Event       string    `json:"event"`    // "Winter Storm Warning"
+	Severity    string    `json:"severity"` // Extreme | Severe | Moderate | Minor | Unknown
+	Headline    string    `json:"headline,omitempty"`
+	Description string    `json:"description,omitempty"`
+	Instruction string    `json:"instruction,omitempty"`
+	Onset       time.Time `json:"onset,omitzero"`
+	Ends        time.Time `json:"ends,omitzero"`  // ends, else expires
+	Loud        bool      `json:"loud,omitempty"` // a warning or watch: feed + phones, not just the card
 }
 
 type nwsPoint struct {
@@ -66,6 +86,7 @@ type WeatherView struct {
 	Now     WeatherNow      `json:"now"`
 	Periods []WeatherPeriod `json:"periods"`
 	Hourly  []WeatherHour   `json:"hourly,omitempty"`
+	Alerts  []WeatherAlert  `json:"alerts,omitempty"`
 	Error   string          `json:"error,omitempty"`
 	Updated time.Time       `json:"updated"`
 }
@@ -87,7 +108,10 @@ func loadWeather(stateDir string) (*Weather, error) {
 	if c.Lat == 0 || c.Lon == 0 || math.Abs(c.Lat) > 90 || math.Abs(c.Lon) > 180 {
 		return nil, errors.New("weather.json: lat/lon missing or out of range")
 	}
-	return &Weather{lat: math.Round(c.Lat*100) / 100, lon: math.Round(c.Lon*100) / 100, http: &http.Client{Timeout: 20 * time.Second}}, nil
+	w := &Weather{lat: math.Round(c.Lat*100) / 100, lon: math.Round(c.Lon*100) / 100, http: &http.Client{Timeout: 20 * time.Second},
+		alertsPath: filepath.Join(stateDir, "weather-alerts.json"), seenAlerts: map[string]time.Time{}}
+	_ = readJSON(w.alertsPath, &w.seenAlerts)
+	return w, nil
 }
 
 func (w *Weather) get(ctx context.Context, url string, out any) error {
@@ -118,6 +142,9 @@ func (w *Weather) Run(ctx context.Context) {
 			w.mu.Lock()
 			w.err = err.Error()
 			w.mu.Unlock()
+		}
+		if err := w.refreshAlerts(ctx, time.Now()); err != nil {
+			log.Printf("weather alerts: %v", err) // keep the last list; try again next round
 		}
 		select {
 		case <-ctx.Done():
@@ -246,10 +273,126 @@ type nwsForecast struct {
 	} `json:"properties"`
 }
 
+// nwsAlerts is the part of /alerts/active we use.
+type nwsAlerts struct {
+	Features []struct {
+		Properties struct {
+			ID          string     `json:"id"`
+			Event       string     `json:"event"`
+			Severity    string     `json:"severity"`
+			Status      string     `json:"status"` // Actual | Exercise | Test | ...
+			MessageType string     `json:"messageType"`
+			Headline    string     `json:"headline"`
+			Description string     `json:"description"`
+			Instruction string     `json:"instruction"`
+			Onset       *time.Time `json:"onset"`
+			Ends        *time.Time `json:"ends"`
+			Expires     *time.Time `json:"expires"`
+			References  []struct {
+				Identifier string `json:"identifier"`
+			} `json:"references"`
+		} `json:"properties"`
+	} `json:"features"`
+}
+
+// loudAlert: watches, warnings and emergencies reach phones; advisories and statements
+// (frequent in a Montana winter) only show on the weather card.
+func loudAlert(event, severity string) bool {
+	e := strings.ToLower(event)
+	return strings.Contains(e, "warning") || strings.Contains(e, "watch") || strings.Contains(e, "emergency") ||
+		severity == "Extreme" || severity == "Severe"
+}
+
+// refreshAlerts fetches the active alerts for the house's point and posts new loud ones.
+// An update to an alert already announced (NWS re-issues them with a reference to the
+// old id) stays quiet.
+func (w *Weather) refreshAlerts(ctx context.Context, now time.Time) error {
+	var a nwsAlerts
+	if err := w.get(ctx, fmt.Sprintf("%salerts/active?point=%.2f,%.2f", nwsBase, w.lat, w.lon), &a); err != nil {
+		return err
+	}
+	posts := w.takeAlerts(a, now)
+	for _, ev := range posts {
+		if w.events != nil {
+			w.events.Post(ev)
+		}
+	}
+	return nil
+}
+
+func (w *Weather) takeAlerts(a nwsAlerts, now time.Time) []Event {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	var active []WeatherAlert
+	var posts []Event
+	changed := false
+	for _, f := range a.Features {
+		p := f.Properties
+		if (p.Status != "" && p.Status != "Actual") || p.MessageType == "Cancel" || p.ID == "" {
+			continue
+		}
+		al := WeatherAlert{ID: p.ID, Event: p.Event, Severity: p.Severity, Headline: p.Headline,
+			Description: clip(p.Description, 2000), Instruction: clip(p.Instruction, 1000), Loud: loudAlert(p.Event, p.Severity)}
+		if p.Onset != nil {
+			al.Onset = *p.Onset
+		}
+		switch {
+		case p.Ends != nil:
+			al.Ends = *p.Ends
+		case p.Expires != nil:
+			al.Ends = *p.Expires
+		}
+		if !al.Ends.IsZero() && al.Ends.Before(now) {
+			continue
+		}
+		active = append(active, al)
+
+		if _, ok := w.seenAlerts[p.ID]; ok {
+			continue
+		}
+		update := false
+		for _, r := range p.References {
+			if _, ok := w.seenAlerts[r.Identifier]; ok {
+				update = true
+			}
+		}
+		w.seenAlerts[p.ID], changed = now, true
+		if al.Loud && !update {
+			text := al.Event
+			if !al.Ends.IsZero() {
+				text += " until " + al.Ends.Local().Format("Mon 3 PM")
+			}
+			posts = append(posts, Event{Time: now, DeviceID: "nws:" + al.Event, Device: text, Kind: "weather"})
+		}
+	}
+	for id, t := range w.seenAlerts { // NWS ids don't come back; forget old ones
+		if now.Sub(t) > 30*24*time.Hour {
+			delete(w.seenAlerts, id)
+			changed = true
+		}
+	}
+	w.alerts = active
+	if changed {
+		b, _ := json.Marshal(w.seenAlerts)
+		if err := os.WriteFile(w.alertsPath, b, 0o600); err != nil {
+			log.Printf("weather alerts: %v", err)
+		}
+	}
+	return posts
+}
+
+func clip(s string, n int) string {
+	s = strings.TrimSpace(s)
+	if len(s) <= n {
+		return s
+	}
+	return s[:n] + "…"
+}
+
 func (w *Weather) View() WeatherView {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	v := WeatherView{Now: w.now, Periods: w.forecast, Hourly: w.hourly, Error: w.err, Updated: w.updated}
+	v := WeatherView{Now: w.now, Periods: w.forecast, Hourly: w.hourly, Alerts: w.alerts, Error: w.err, Updated: w.updated}
 	if w.grid != nil {
 		v.City = w.grid.City
 	}

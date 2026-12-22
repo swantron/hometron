@@ -38,7 +38,11 @@ type Push struct {
 
 	mu   sync.Mutex
 	subs map[string]PushSub // endpoint -> subscription
-	last map[string]time.Time
+
+	// empty, if set, says whether the house is empty (and whether that's known): person
+	// alerts are louder with nobody home and silent with someone there.
+	empty func() (empty, known bool)
+	last  map[string]time.Time
 }
 
 type PushSub struct {
@@ -55,7 +59,7 @@ type PushSub struct {
 // pushSubject is the VAPID "sub" claim: how a push service can reach the sender.
 const pushSubject = "https://github.com/swantron/hometron"
 
-var defaultAlertKinds = []string{"chime", "person", "done", "reminder", "internet", "fridge", "fleet", "mesh"}
+var defaultAlertKinds = []string{"chime", "person", "done", "reminder", "internet", "fridge", "fleet", "mesh", "furnace", "filter", "weather"}
 
 func loadPush(stateDir string) (*Push, error) {
 	p := &Push{dir: stateDir, http: &http.Client{Timeout: 15 * time.Second}, subs: map[string]PushSub{}, last: map[string]time.Time{}}
@@ -173,6 +177,10 @@ type PushMessage struct {
 	Tag   string `json:"tag,omitempty"` // same tag replaces the previous notification
 	URL   string `json:"url"`
 	Time  int64  `json:"ts"`
+	// Silent: no sound or buzz (a person on camera while someone's home).
+	// Sticky: stays on screen until dismissed (a person on camera with nobody home).
+	Silent bool `json:"silent,omitempty"`
+	Sticky bool `json:"sticky,omitempty"`
 }
 
 // A failed send is retried every pushRetryEvery, up to pushRetries more times (10 minutes).
@@ -208,10 +216,29 @@ func (p *Push) Notify(ev Event) {
 		msg = PushMessage{Title: "📡 Network", Body: ev.Device}
 	case "mesh":
 		msg = PushMessage{Title: "📡 Wi-Fi mesh", Body: ev.Device}
+	case "furnace":
+		msg = PushMessage{Title: "🔥 Furnace", Body: ev.Device}
+		ok := strings.HasPrefix(ev.Device, "Heat is working again") || strings.HasPrefix(ev.Device, "Thermostat is back online")
+		if !ok {
+			msg.Title, msg.Sticky = "🥶 Furnace problem", true
+		}
+	case "filter":
+		msg = PushMessage{Title: "🌀 Furnace filter", Body: ev.Device}
+	case "weather":
+		msg = PushMessage{Title: "⚠️ " + ev.Device, Body: "National Weather Service"}
 	default:
 		msg = PushMessage{Title: ev.Kind, Body: ev.Device}
 	}
 	msg.Tag, msg.URL, msg.Time = ev.Kind+"-"+ev.DeviceID, "/", ev.Time.UnixMilli()
+	if p.empty != nil && (ev.Kind == "person" || msg.Sticky) {
+		switch empty, known := p.empty(); {
+		case known && empty:
+			msg.Body += " · nobody's home"
+			msg.Sticky = true
+		case known && ev.Kind == "person":
+			msg.Silent = true // someone's there to see for themselves; still lands in the shade
+		}
+	}
 
 	p.mu.Lock()
 	if ev.Kind == "person" {

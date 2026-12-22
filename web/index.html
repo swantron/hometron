@@ -141,6 +141,13 @@
   .wx .p { background:#202731; border-radius:8px; padding:6px 8px; font-size:12px; }
   .wx .p b { display:block; font-size:16px; font-weight:500; }
   .wx .p.night b { color:var(--cool); }
+  .wxalert { margin-top:10px; border-left:3px solid var(--line); padding:4px 0 4px 10px; font-size:13px; }
+  .wxalert.loud { border-left-color:var(--warn); }
+  .wxalert summary { cursor:pointer; }
+  .wxalert p { white-space:pre-line; margin:6px 0 0; font-size:12px; }
+  .furnalert { margin-top:10px; border-left:3px solid var(--bad); background:rgba(255,107,107,.08); border-radius:6px; padding:8px 10px; font-size:13px; }
+  .furn { margin-top:10px; font-size:12px; color:var(--dim); display:grid; gap:4px; }
+  .furn .due { color:var(--warn); }
   .cal { padding:12px 14px; }
   .cal .d { color:var(--dim); font-size:12px; text-transform:uppercase; letter-spacing:1px; margin:10px 0 4px; }
   .cal .d:first-child { margin-top:0; }
@@ -706,13 +713,59 @@ function thermoCard(t) {
       h('div', {},
         h('div', { class: 'act ' + action }, eco ? 'Eco' : off ? 'Off' : action[0].toUpperCase() + action.slice(1)),
         h('div', { class: 'dim' }, t.label, t.humidity != null ? ` · ${t.humidity}% RH` : '', t.online ? '' : ' · OFFLINE'))),
+    furnaceBanner(),
     (t.mode === 'HEAT' || t.mode === 'HEATCOOL') ? row('heat', 'heat to', t.heatF, 'heat') : null,
     (t.mode === 'COOL' || t.mode === 'HEATCOOL') ? row('cool', 'cool to', t.coolF, 'cool') : null,
     h('div', { class: 'modes' },
       (t.modes || []).map(m => h('button', { class: m === t.mode && !eco ? 'on' : null, onclick: () => setMode(t, m) }, m === 'HEATCOOL' ? 'Heat·Cool' : m[0] + m.slice(1).toLowerCase())),
       h('button', { class: eco ? 'on' : null, onclick: () => setEco(t, !eco) }, 'Eco')),
-    thermoHistory());
+    thermoHistory(),
+    furnaceStats());
 }
+
+// The furnace watch: shown only while something's wrong.
+function furnaceBanner() {
+  const f = homeData?.thermostat?.furnace;
+  if (!f?.level) return null;
+  return h('div', { class: 'furnalert' },
+    h('b', {}, f.level === 'offline' ? 'Thermostat offline' : f.level === 'freeze' ? 'House is getting cold' : 'Furnace not heating'),
+    ' · ', f.words, f.since ? h('span', { class: 'dim' }, ' Since ' + sinceText(f.since) + '.') : null);
+}
+// Heat per degree-day (this week vs last) and filter run-hours.
+function furnaceStats() {
+  const th = homeData?.thermostat;
+  if (!th) return null;
+  const tr = th.trend, f = th.furnace, rows = [];
+  if (tr) {
+    let cmp = '';
+    if (tr.lastWeek) {
+      const pct = Math.round(100 * (tr.thisWeek - tr.lastWeek) / tr.lastWeek);
+      cmp = Math.abs(pct) < 5 ? ', about the same as last week' : `, ${Math.abs(pct)}% ${pct > 0 ? 'more' : 'less'} than last week`;
+    }
+    rows.push(h('div', { title: `Furnace minutes per heating degree-day (65° base) over the last ${tr.days} full days: ${tr.degreeDays} degree-days. It adjusts for how cold it was; setpoint changes still move it.` },
+      `Heat ran ${tr.hoursPerDay} h a day this week · ${tr.thisWeek} min per degree-day${cmp}`));
+  }
+  if (f) {
+    const since = new Date(f.filterSince).toLocaleDateString([], { month: 'short', day: 'numeric' });
+    rows.push(h('div', { class: f.filterHours >= f.filterLimit ? 'due' : '' },
+      `Filter: ${Math.round(f.filterHours)} of ${f.filterLimit} run hours since ${since}` + (f.filterGuess ? ' (when history began)' : '') + ' ',
+      h('button', { type: 'button', class: 'tiny', onclick: filterChanged, title: 'A new filter went in: restart the count' }, 'Changed it')));
+  }
+  return rows.length ? h('div', { class: 'furn' }, ...rows) : null;
+}
+async function filterChanged(e) {
+  e.target.disabled = true;
+  try {
+    const f = await postJSON('/api/furnace/filter', {});
+    if (homeData?.thermostat) homeData.thermostat.furnace = f;
+    toastOK('Filter count restarted');
+  } catch (err) { toast(err.message); e.target.disabled = false; return; }
+  const t = devices.find(d => d.kind === 'thermostat'), old = $('.thermo');
+  if (t && old) old.replaceWith(thermoCard(t));
+}
+const sinceText = t => new Date(t).toDateString() === new Date().toDateString() ? clock(t)
+  : new Date(t).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' });
+const untilText = t => new Date(t).toLocaleString([], { weekday: 'short', hour: 'numeric' });
 
 // 24 hours of indoor temperature, setpoint and outside, with heating/cooling shaded.
 function thermoHistory() {
@@ -865,6 +918,11 @@ function weatherCard(w) {
       h('div', {},
         h('div', {}, now.text || (w.periods?.[0]?.text ?? '')),
         h('div', { class: 'dim' }, 'Outside', w.city ? ' · ' + w.city : '', now.windMph ? ` · wind ${now.windMph} mph` : '', w.error ? ' · stale' : ''))),
+    ...(w.alerts || []).map(a => h('details', { class: 'wxalert' + (a.loud ? ' loud' : '') },
+      h('summary', {}, h('b', {}, a.event), a.ends ? h('span', { class: 'dim' }, ' · until ' + untilText(a.ends)) : null),
+      a.headline ? h('div', { class: 'dim' }, a.headline) : null,
+      a.description ? h('p', {}, a.description) : null,
+      a.instruction ? h('p', { class: 'dim' }, a.instruction) : null)),
     w.periods?.length ? h('div', { class: 'periods' }, w.periods.slice(0, 4).map(p =>
       h('div', { class: 'p' + (p.day ? '' : ' night') },
         h('div', { class: 'dim' }, p.name.replace('This ', '').replace('Afternoon', 'Today')),
@@ -929,6 +987,11 @@ function renderNow() {
   const fact = (glyph, tone, primary, secondary, go) => facts.push(nowChip(glyph, (tone ? tone + ' ' : '') + 'fact', primary, secondary, go));
   const toNet = () => { location.hash = '#network'; };
   const net = homeData?.internet, health = homeData?.net;
+  const fz = homeData?.thermostat?.furnace;
+  if (fz?.level) need('thermometer', 'bad', fz.level === 'offline' ? 'Thermostat' : 'Furnace',
+    fz.level === 'offline' ? 'offline' : fz.level === 'freeze' ? 'house is cold' : 'not heating', () => openPane('house', '.thermo'), fz.words);
+  for (const a of (homeData?.weather?.alerts || []).filter(a => a.loud))
+    need('alert', 'warn', a.event, a.ends ? 'until ' + untilText(a.ends) : 'now', () => openPane('day', '.wx'), a.event + (a.ends ? ' until ' + untilText(a.ends) : ''));
   if (net && !net.up) need('globe', 'bad', 'Internet', 'down since ' + clock(net.since), toNet, 'The internet is down (since ' + clock(net.since) + ')');
   else if (health && !health.ok) need('wifi', 'warn', 'Network', health.words, toNet, health.words);
   else {
@@ -1010,7 +1073,11 @@ function renderNow() {
     if (cue.chore) need('calendar', 'warn', cue.title, cue.when, () => openPane('day', '.cal'), `${cue.title} (${cue.when})`);
     else fact('calendar', '', cue.title, cue.when, () => openPane('day', '.cal'));
   }
-  for (const p of household(presenceScan)) fact('person', '', p.name, p.here ? 'home' : 'away', () => openPane('day', '.presence'));
+  const pr = homeData?.presence;
+  if (pr?.known && pr.auto) {
+    fact('home', '', pr.occupied ? 'Someone home' : 'House empty', pr.since ? 'since ' + sinceText(pr.since) : '', () => openPane('day', '.presence'));
+    if (!pr.occupied) story.push('house empty' + (pr.since ? ' since ' + sinceText(pr.since) : ''));
+  } else for (const p of household(presenceScan)) fact('person', '', p.name, p.here ? 'home' : 'away', () => openPane('day', '.presence'));
 
   const chips = [...needs.map(n => n.chip), needs.length && facts.length ? h('span', { class: 'sep', 'aria-hidden': 'true' }) : null, ...facts].filter(Boolean);
   bar.replaceChildren(...chips);
@@ -1714,9 +1781,9 @@ document.addEventListener('visibilitychange', () => {
 let events = []; // newest first
 let filter = localStorage.getItem('feedFilter') || 'key';
 let grouped = localStorage.getItem('feedGrouped') !== 'each';
-const KEY = new Set(['chime', 'person', 'clip', 'opened', 'closed', 'done', 'reminder', 'internet', 'network', 'mesh', 'fridge', 'fleet']);
-const ICON = { chime: 'bell', person: 'person', motion: 'motion', sound: 'sound', clip: 'clip', opened: 'up', closed: 'down', done: 'washer', reminder: 'bell', internet: 'globe', network: 'wifi', mesh: 'wifi', fridge: 'fridge', fleet: 'cloud', signin: 'key' };
-const label = ev => ({ chime: 'Doorbell', person: 'Person', motion: 'Motion', sound: 'Sound', clip: 'Clip', opened: 'Opened', closed: 'Closed', done: 'Laundry done', reminder: 'Reminder', internet: 'Internet', network: 'Network', mesh: 'Wi-Fi mesh', fridge: 'Fridge', fleet: 'Fleet', signin: 'Signed in' })[ev.kind] || ev.kind;
+const KEY = new Set(['chime', 'person', 'clip', 'opened', 'closed', 'done', 'reminder', 'internet', 'network', 'mesh', 'fridge', 'fleet', 'furnace', 'filter', 'weather']);
+const ICON = { chime: 'bell', person: 'person', motion: 'motion', sound: 'sound', clip: 'clip', opened: 'up', closed: 'down', done: 'washer', reminder: 'bell', internet: 'globe', network: 'wifi', mesh: 'wifi', fridge: 'fridge', fleet: 'cloud', signin: 'key', furnace: 'thermometer', filter: 'thermometer', weather: 'alert', presence: 'home' };
+const label = ev => ({ chime: 'Doorbell', person: 'Person', motion: 'Motion', sound: 'Sound', clip: 'Clip', opened: 'Opened', closed: 'Closed', done: 'Laundry done', reminder: 'Reminder', internet: 'Internet', network: 'Network', mesh: 'Wi-Fi mesh', fridge: 'Fridge', fleet: 'Fleet', signin: 'Signed in', furnace: 'Furnace', filter: 'Furnace filter', weather: 'Weather alert', presence: 'Home' })[ev.kind] || ev.kind;
 
 // A new phone or gadget on the Wi-Fi is worth a line under All, not the Important view.
 const important = e => KEY.has(e.kind) && !(e.kind === 'network' && /^New device joined/.test(e.device));
@@ -2141,7 +2208,7 @@ async function initPush() {
   setBell(on);
   // Re-register on every load: if the server dropped this subscription (or never got it),
   // the bell would show "on" while nothing arrives. Subscribing again is harmless.
-  if (on) postJSON('/api/push/subscribe', { ...sub.toJSON(), kinds: ['chime', 'person', 'mesh'] }).catch(() => {});
+  if (on) postJSON('/api/push/subscribe', { ...sub.toJSON(), kinds: ['chime', 'person', 'mesh', 'furnace', 'filter', 'weather'] }).catch(() => {});
 }
 function setBell(on) { const b = $('#bell'); b.replaceChildren(icon(on ? 'bell' : 'bellOff')); b.classList.toggle('on', on); }
 
@@ -2171,7 +2238,7 @@ $('#bell').addEventListener('click', async () => {
     if (await Notification.requestPermission() !== 'granted') { toast('Notifications are blocked for this site in the browser settings.'); return; }
     const { publicKey } = await (await fetch('/api/push/key')).json();
     const sub = await swReg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(publicKey) });
-    await postJSON('/api/push/subscribe', { ...sub.toJSON(), kinds: ['chime', 'person', 'mesh'] });
+    await postJSON('/api/push/subscribe', { ...sub.toJSON(), kinds: ['chime', 'person', 'mesh', 'furnace', 'filter', 'weather'] });
     await postJSON('/api/push/test', { endpoint: sub.endpoint });
     setBell(true);
   } catch (e) { toast('Alerts: ' + e.message); }
@@ -2226,6 +2293,14 @@ function household(scan) {
   return [...people.values()].sort((a, b) => (a.here === b.here ? a.name.localeCompare(b.name) : a.here ? -1 : 1));
 }
 function presenceCard(scan) {
+  const pr = homeData?.presence;
+  if (pr?.auto && pr.devices?.length) return h('div', { class: 'card presence' },
+    h('div', { class: 'hd' }, "Who's home"),
+    h('div', { class: 'd' }, h('b', {}, pr.occupied ? "Someone's home" : 'House is empty'), pr.since ? h('span', { class: 'dim' }, 'since ' + sinceText(pr.since)) : null),
+    ...pr.devices.map(d => h('div', { class: 'd' },
+      h('div', {}, d.title, d.person ? h('div', { class: 'dim' }, d.person) : null),
+      h('span', { class: d.here ? 'here' : 'dim' }, d.here ? 'home' : 'away · ' + ago(d.lastSeen)))),
+    h('div', { class: 'd' }, h('div', { class: 'dim' }, 'Counting phones on the Wi-Fi automatically. To pick exactly which devices count, name them on the Network page and tick Home.')));
   const people = household(scan);
   if (!people.length) return null;
   return h('div', { class: 'card presence' },

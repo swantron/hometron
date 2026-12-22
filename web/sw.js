@@ -10,7 +10,9 @@ self.addEventListener('push', e => {
   e.waitUntil(self.registration.showNotification(msg.title || 'hometron', {
     body: msg.body || '',
     tag: msg.tag,
-    renotify: !!msg.tag,
+    renotify: !!msg.tag && !msg.silent,
+    silent: !!msg.silent,
+    requireInteraction: !!msg.sticky,
     timestamp: msg.ts || Date.now(),
     icon: '/icon-192.png',
     badge: '/icon-192.png',
