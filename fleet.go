@@ -59,12 +59,14 @@ type Fleet struct {
 	http     *http.Client
 	logPath  string
 	invPath  string // last inventory, so a restart shows it straight away
+	pinsPath string // traffic-pins.json: sites kept at the top of Traffic
 
 	mu      sync.Mutex
 	inv     FleetInventory
 	sites   map[string]*siteState // by check name
 	history []fleetSample         // last 7 days, oldest first
 	domains map[string]*DomainInfo
+	pins    map[string]bool
 	refresh chan struct{}
 }
 
@@ -132,7 +134,7 @@ func loadFleet(stateDir string, internet *Internet, events *Events) (*Fleet, err
 		return nil, err
 	}
 	f := &Fleet{cfg: cfg, internet: internet, events: events, http: &http.Client{Timeout: 30 * time.Second},
-		logPath: filepath.Join(stateDir, "fleet-checks.jsonl"), invPath: filepath.Join(stateDir, "fleet-inventory.json"), sites: map[string]*siteState{},
+		logPath: filepath.Join(stateDir, "fleet-checks.jsonl"), invPath: filepath.Join(stateDir, "fleet-inventory.json"), pinsPath: filepath.Join(stateDir, "traffic-pins.json"), sites: map[string]*siteState{},
 		domains: map[string]*DomainInfo{}, refresh: make(chan struct{}, 1)}
 	var do struct{ Token string }
 	if readJSON(filepath.Join(stateDir, "digitalocean.json"), &do) == nil {
@@ -145,6 +147,7 @@ func loadFleet(stateDir string, internet *Internet, events *Events) (*Fleet, err
 		log.Printf("fleet: google: %v", err)
 	}
 	f.loadHistory(time.Now())
+	f.loadPins()
 	var saved fleetSaved
 	if readJSON(f.invPath, &saved) == nil {
 		f.inv = saved.Inventory
@@ -459,12 +462,14 @@ type FleetView struct {
 	Domains   []DomainInfo   `json:"domains"`
 	Fixed     []FixedCost    `json:"fixed,omitempty"`
 	Missing   []string       `json:"missing,omitempty"` // credentials not set up
+	Pinned    []string       `json:"pinned,omitempty"`  // sites kept at the top of Traffic
 }
 
 func (f *Fleet) View() FleetView {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	v := FleetView{Inventory: f.inv, Fixed: f.cfg.Fixed}
+	v.Pinned = f.pinnedLocked()
 	if f.doToken == "" {
 		v.Missing = append(v.Missing, "DigitalOcean (digitalocean.json)")
 	}
@@ -562,6 +567,21 @@ func (f *Fleet) routes(mux *http.ServeMux) {
 			return
 		}
 		f.Refresh()
+		writeJSON(w, map[string]bool{"ok": true})
+	})
+	mux.HandleFunc("POST /api/fleet/pin", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Site   string `json:"site"`
+			Pinned bool   `json:"pinned"`
+		}
+		if !sameOrigin(r) || f == nil || json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<10)).Decode(&body) != nil || !validPinSite(body.Site) {
+			http.Error(w, "no", http.StatusBadRequest)
+			return
+		}
+		if err := f.Pin(body.Site, body.Pinned); err != nil {
+			httpErr(w, err)
+			return
+		}
 		writeJSON(w, map[string]bool{"ok": true})
 	})
 }

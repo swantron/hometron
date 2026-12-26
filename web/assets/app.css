@@ -329,6 +329,28 @@ table.fleet tr.down td:first-child a { color:var(--bad); }
 .spark.human i { background:var(--ok); } .spark i.zero { background:#2a323c; }
 .trend { color:var(--dim); } .trend.up { color:var(--text); }
 table.traffic td.site { border-right:1px solid var(--line); }
+table.traffic .siteline { display:flex; align-items:center; gap:6px; }
+button.pin { all:unset; cursor:pointer; color:#4a5563; font-size:15px; line-height:1; padding:2px; border-radius:4px; }
+button.pin:hover, button.pin.on { color:var(--warn); } button.pin:focus-visible { outline:2px solid var(--accent); }
+table.traffic tr.pinned td.site { box-shadow:inset 3px 0 0 var(--warn); }
+.sparkmax { font-size:11px; margin-top:2px; }
+details.search { padding:2px 0; } details.search summary { cursor:pointer; color:var(--accent); }
+.scgrid { display:grid; grid-template-columns:repeat(auto-fit, minmax(280px, 1fr)); gap:4px 24px; margin-top:6px; }
+table.sc { width:100%; font-size:13px; } table.sc th { font-weight:normal; } table.sc td.k { word-break:break-word; } table.sc td.mono, table.sc th:not(:first-child) { text-align:right; width:56px; }
+.scnote { font-size:12px; margin-top:6px; }
+/* Phones: each site is a header line with its rows stacked full-width underneath. */
+@media (max-width:700px) {
+  #fleet-traffic { flex-wrap:wrap; } #fleet-traffic > span, #fleet-traffic > label { flex-basis:100%; margin-left:0 !important; }
+  table.traffic > thead { display:none; }
+  table.traffic, table.traffic > tbody { display:block; }
+  table.traffic > tbody > tr { display:grid; grid-template-columns:minmax(0, 1fr) 140px; gap:2px 12px; padding:8px 12px; border-bottom:1px solid var(--line); }
+  table.traffic > tbody > tr > td { display:block; padding:0; border:0; }
+  table.traffic > tbody > tr > td.site { grid-column:1 / -1; border-right:0; padding:4px 0 6px; }
+  table.traffic > tbody > tr > td:nth-last-child(2) { grid-column:1 / -1; } /* the 30-day figure */
+  table.traffic > tbody > tr > td[colspan] { grid-column:1 / -1; }
+  table.traffic tr.pinned td.site { box-shadow:none; } table.traffic > tbody > tr.pinned { box-shadow:inset 3px 0 0 var(--warn); }
+  table.traffic .spark { min-width:0; }
+}
 @media (max-width:700px) { table.traffic th:nth-child(5), table.traffic td.trend { display:none; } }
 .invgrid { display:grid; gap:12px; grid-template-columns:repeat(auto-fill, minmax(min(100%, 520px), 1fr)); align-items:start; }
 .inv .k { display:flex; justify-content:space-between; gap:8px; padding:10px 12px; border-bottom:1px solid var(--line); font-size:13px; flex-wrap:wrap; }

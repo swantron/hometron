@@ -65,7 +65,7 @@ function renderFleet() {
     fleetJumps(inv, sugg, down),
     ...fleetSuggestions(sugg),
     ...fleetSites(sites, down),
-    ...fleetTraffic(inv),
+    ...fleetTraffic(f, inv),
     ...fleetDomains(f.domains || []),
     ...fleetInventory(f, inv, fixed));
 }
@@ -138,28 +138,75 @@ function fleetSites(sites, down) {
         h('td', { class: 'mono', style: s.certDays != null && s.certDays < 14 ? 'color:var(--warn)' : '' }, s.certDays != null ? s.certDays + 'd' : '—'))))))];
 }
 
-// Traffic: what the platforms already count, per site, sites with the most people first.
-function fleetTraffic(inv) {
+// Traffic: what the platforms already count, per site. Pinned sites first, then the most
+// people. Raw request and byte counts (mostly bots) stay hidden unless asked for.
+function fleetTraffic(f, inv) {
+  const pinned = new Set(f.pinned || []);
   const people = t => (t.series || []).filter(s => s.human).reduce((a, s) => a + (s.total || 0), 0);
-  const traffic = [...(inv.traffic || [])].sort((a, b) => people(b) - people(a) || a.site.localeCompare(b.site));
+  const traffic = [...(inv.traffic || [])].sort((a, b) => pinned.has(b.site) - pinned.has(a.site) || people(b) - people(a) || a.site.localeCompare(b.site));
   if (!traffic.length) return [];
   const rows = [];
   for (const t of traffic) {
-    const series = t.series || [];
-    const site = h('td', { class: 'site', rowspan: Math.max(series.length, 1) }, h('a', { href: 'https://' + t.site + '/', target: '_blank', rel: 'noopener' }, t.site),
+    const all = t.series || [], series = trafficRaw ? all : all.filter(s => s.human);
+    const search = series.find(s => s.search)?.search, on = pinned.has(t.site);
+    const site = h('td', { class: 'site', rowspan: Math.max(series.length, 1) + (search ? 1 : 0) },
+      h('div', { class: 'siteline' }, pinButton(f, t.site, on), h('a', { href: 'https://' + t.site + '/', target: '_blank', rel: 'noopener' }, t.site)),
       t.project ? h('div', { class: 'dim' }, t.project) : null);
-    if (!series.length) { rows.push(h('tr', {}, site, h('td', { colspan: 4, class: 'dim' }, t.note || 'no data'))); continue; }
-    series.forEach((s, i) => rows.push(h('tr', {}, i === 0 ? site : null,
+    if (!series.length) {
+      const why = t.note || (all.length ? 'only raw request counts, mostly bots: turn on “raw traffic” to see them' : 'no data');
+      rows.push(h('tr', { class: on ? 'pinned' : '' }, site, h('td', { colspan: 4, class: 'dim' }, why)));
+      continue;
+    }
+    series.forEach((s, i) => rows.push(h('tr', { class: on ? 'pinned' : '' }, i === 0 ? site : null,
       h('td', {}, s.name, h('div', { class: 'dim' }, s.source + (s.human ? '' : ' · incl. bots'))),
       h('td', {}, spark(s)),
       h('td', {}, s.text),
-      trendCell(s.daily))));
+      trendCell(s))));
+    if (search) rows.push(h('tr', { class: 'searchrow' + (on ? ' pinned' : '') }, h('td', { colspan: 4 }, searchDetails(t.site, search, on))));
   }
-  return [h('h2', { id: 'fleet-traffic' }, 'Traffic ', h('span', { class: 'dim', style: 'text-transform:none;letter-spacing:0' }, 'last 30 days, from what each platform already counts · sites with the most people first')),
+  return [h('h2', { id: 'fleet-traffic' }, 'Traffic ',
+      h('span', { class: 'dim', style: 'text-transform:none;letter-spacing:0' }, 'last 30 days · pinned sites first, then the most people'),
+      h('label', { class: 'dim', style: 'text-transform:none;letter-spacing:0;margin-left:12px' },
+        h('input', { type: 'checkbox', checked: trafficRaw, onchange: e => { trafficRaw = e.target.checked; localStorage.setItem('trafficRaw', trafficRaw ? 'on' : 'off'); renderFleet(); } }),
+        ' raw traffic (bots and hometron’s own checks included)')),
     h('div', { class: 'card' }, h('table', { class: 'net traffic' },
       h('thead', {}, h('tr', {}, ['Site', 'What', 'Each day', 'Last 30 days', 'This week'].map(t => h('th', {}, t)))),
       h('tbody', {}, rows)),
       inv.trafficNotes?.length ? h('div', { class: 'dim', style: 'padding:8px 12px;border-top:1px solid var(--line)' }, inv.trafficNotes.join(' · ')) : null)];
+}
+let trafficRaw = localStorage.getItem('trafficRaw') === 'on';
+
+// A star that keeps a site at the top of Traffic, on every device (saved on the server).
+function pinButton(f, site, on) {
+  return h('button', { type: 'button', class: 'pin' + (on ? ' on' : ''), 'aria-pressed': on ? 'true' : 'false', 'aria-label': (on ? 'Unpin ' : 'Pin ') + site,
+    title: on ? 'Unpin' : 'Keep at the top', onclick: async () => {
+      try {
+        await postJSON('/api/fleet/pin', { site, pinned: !on });
+        f.pinned = on ? (f.pinned || []).filter(s => s !== site) : [...(f.pinned || []), site];
+        renderFleet();
+      } catch (e) { toast('Couldn’t save the pin: ' + e.message); }
+    } }, on ? '★' : '☆');
+}
+
+// What people searched when the site showed up in Google, and which pages showed.
+// Open by default for pinned sites.
+function searchDetails(site, sd, open) {
+  const n = (v) => fmtCount(v || 0);
+  const list = (title, rows, link) => rows?.length ? h('div', {},
+    h('table', { class: 'net sc' },
+      h('thead', {}, h('tr', {}, [title, 'Clicks', 'Shown', 'Rank'].map(t => h('th', {}, t)))),
+      h('tbody', {}, rows.map(r => h('tr', {},
+        h('td', { class: 'k' }, link ? h('a', { href: link(r.key), target: '_blank', rel: 'noopener' }, r.key) : r.key),
+        h('td', { class: 'mono' + (r.clicks ? '' : ' dim') }, n(r.clicks)),
+        h('td', { class: 'mono' }, n(r.impressions)),
+        h('td', { class: 'mono dim' }, r.position ? r.position.toFixed(1) : '—')))))) : null;
+  const clicks = (sd.queries || []).reduce((a, r) => a + (r.clicks || 0), 0);
+  return h('details', { class: 'search', open },
+    h('summary', {}, 'How Google search finds it', h('span', { class: 'dim' }, ` · top ${sd.queries?.length || 0} searches${clicks ? ', ' + n(clicks) + ' ' + (clicks === 1 ? 'click' : 'clicks') : ''}`)),
+    h('div', { class: 'scgrid' },
+      list('Search', sd.queries),
+      list('Page', sd.pages, k => k.startsWith('/') ? 'https://' + site + k : 'https://' + k)),
+    h('div', { class: 'dim scnote' }, 'Shown: how often it appeared in results. Rank: its average position, 1 is the top. Google leaves out rare searches, so these won’t add up to the total.'));
 }
 
 // Domains: where each points, its DNS and mail, and when it renews.
@@ -226,21 +273,26 @@ function workspaceCard(ws) {
 }
 const fmtBytes = n => n >= 1e9 ? (n / 1e9).toFixed(1) + ' GB' : n >= 1e6 ? Math.round(n / 1e6) + ' MB' : n >= 1e3 ? Math.round(n / 1e3) + ' KB' : Math.round(n) + ' B';
 const fmtCount = n => n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : n >= 1e4 ? Math.round(n / 1e3) + 'k' : n >= 1e3 ? (n / 1e3).toFixed(1) + 'k' : String(Math.round(n));
-// One bar per day, oldest first; the last bar is the latest day.
+// One bar per day, oldest first; the last bar is the latest day. The busiest day is
+// labelled underneath, so a tall bar of 2 doesn't read like a tall bar of 2,000.
 function spark(s) {
-  const d = s.daily || [], top = Math.max(...d, 0) || 1, n = d.length;
-  return h('div', { class: 'spark' + (s.human ? ' human' : '') }, d.map((v, i) => {
-    const day = new Date(Date.now() - (n - 1 - i) * 864e5).toLocaleDateString([], { month: 'short', day: 'numeric' });
-    return h('i', { class: v ? '' : 'zero', style: `height:${v ? Math.max(6, v / top * 100) : 4}%`, title: `${day}: ${s.bytes ? fmtBytes(v) : fmtCount(v)}` });
-  }));
+  const d = s.daily || [], top = Math.max(...d, 0) || 1, n = d.length, fmt = s.bytes ? fmtBytes : fmtCount;
+  const dayOf = i => new Date(Date.now() - (n - 1 - i) * 864e5).toLocaleDateString([], { month: 'short', day: 'numeric' });
+  const peak = d.indexOf(Math.max(...d));
+  return h('div', {}, h('div', { class: 'spark' + (s.human ? ' human' : '') }, d.map((v, i) =>
+      h('i', { class: v ? '' : 'zero', style: `height:${v ? Math.max(6, v / top * 100) : 4}%`, title: `${dayOf(i)}: ${fmt(v)}` }))),
+    d[peak] > 0 ? h('div', { class: 'sparkmax dim' }, `peak ${fmt(d[peak])} · ${dayOf(peak)}`) : null);
 }
-// Last 7 days against the 7 before.
-function trendCell(d) {
-  const n = d.length, cur = d.slice(n - 7).reduce((a, x) => a + x, 0), prev = d.slice(n - 14, n - 7).reduce((a, x) => a + x, 0);
+// Last 7 days against the 7 before: as counts while they're small (+600% on 8 requests
+// says nothing), as a percentage once they aren't.
+function trendCell(s) {
+  const d = s.daily || [], n = d.length, cur = d.slice(n - 7).reduce((a, x) => a + x, 0), prev = d.slice(n - 14, n - 7).reduce((a, x) => a + x, 0);
+  const title = 'last 7 days against the 7 before';
   if (!cur && !prev) return h('td', { class: 'trend mono' }, '—');
-  if (!prev) return h('td', { class: 'trend mono up' }, 'new');
+  if (!s.bytes && (cur < 20 || prev < 20)) return h('td', { class: 'trend mono' + (cur > prev ? ' up' : ''), title }, `${fmtCount(cur)} vs ${fmtCount(prev)}`);
+  if (!prev) return h('td', { class: 'trend mono up', title }, 'new');
   const ch = Math.round((cur - prev) / prev * 100);
-  return h('td', { class: 'trend mono' + (ch >= 10 ? ' up' : ch <= -10 ? ' down' : ''), title: 'last 7 days against the 7 before' }, (ch > 0 ? '+' : ch < 0 ? '−' : '') + Math.abs(ch) + '%');
+  return h('td', { class: 'trend mono' + (ch >= 10 ? ' up' : ch <= -10 ? ' down' : ''), title }, (ch > 0 ? '+' : ch < 0 ? '−' : '') + Math.abs(ch) + '%');
 }
 const billWord = p => !p.billingKnown ? "" : p.billed ? (p.billing || "billed") : "no billing";
 let showInfra = false;

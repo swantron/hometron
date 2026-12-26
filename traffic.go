@@ -8,6 +8,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -45,6 +46,8 @@ type Series struct {
 	Total  float64   `json:"total"`           // sum of Daily
 	Human  bool      `json:"human,omitempty"` // counts people (signed in, analytics, search), not requests
 	Bytes  bool      `json:"bytes,omitempty"`
+
+	Search *SearchDetail `json:"search,omitempty"` // Search Console only
 }
 
 // metricDaily sums a metric into trafficDays 24-hour buckets ending now, per key (the
@@ -322,6 +325,9 @@ func (f *Fleet) projectTraffic(ctx context.Context, p string, pr *gcpWebProject,
 	m := f.fetchProjectMetrics(ctx, p, pr)
 	bySite, app := f.hostingBySite(p, pr.sites, m.hosting)
 	for d, v := range bySite {
+		if sum(v) == 0 {
+			continue
+		}
 		t.put(d, p, Series{Name: "served", Source: "Firebase Hosting", Daily: v, Bytes: true, Text: bytesStr(sum(v)) + " served"})
 	}
 
@@ -335,14 +341,13 @@ func (f *Fleet) projectTraffic(ctx context.Context, p string, pr *gcpWebProject,
 		}
 	}
 	for svc, v := range ok {
-		site, name := runDomain[svc+" ("+p+")"], "requests"
+		// Only services that answer on a site's domain. The rest are backend jobs
+		// (webhooks, scheduled functions), not visits.
+		site := runDomain[svc+" ("+p+")"]
 		if site == "" {
-			site, name = app, svc+" requests"
+			continue
 		}
-		if site == "" {
-			site, name = svc+" (Cloud Run)", "requests"
-		}
-		t.put(site, p, Series{Name: name, Source: "Cloud Run", Daily: v, Text: compact(sum(v)) + plural(sum(v), " request", " requests")})
+		t.put(site, p, Series{Name: "requests", Source: "Cloud Run", Daily: v, Text: compact(sum(v)) + plural(sum(v), " request", " requests")})
 	}
 
 	site := app
@@ -486,7 +491,8 @@ func byDate(n int, at func(int) (string, float64)) []float64 {
 	return out
 }
 
-// searchConsole: Google search impressions per day per verified domain, with clicks in the text.
+// searchConsole: Google search impressions per day per verified domain, with clicks in the
+// text, and what people searched and which pages they landed on (see SearchDetail).
 func (f *Fleet) searchConsole(ctx context.Context) (map[string]Series, error) {
 	var sites struct {
 		Entries []struct {
@@ -501,8 +507,6 @@ func (f *Fleet) searchConsole(ctx context.Context) (map[string]Series, error) {
 	var mu sync.Mutex
 	var wg sync.WaitGroup
 	var firstErr error
-	today := time.Now()
-	body := map[string]any{"startDate": today.AddDate(0, 0, -(trafficDays - 1)).Format("2006-01-02"), "endDate": today.Format("2006-01-02"), "dimensions": []string{"date"}}
 	for _, e := range sites.Entries {
 		if e.Permission == "siteUnverifiedUser" {
 			continue
@@ -515,36 +519,36 @@ func (f *Fleet) searchConsole(ctx context.Context) (map[string]Series, error) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			var r struct {
-				Rows []struct {
-					Keys        []string `json:"keys"`
-					Clicks      float64  `json:"clicks"`
-					Impressions float64  `json:"impressions"`
-				} `json:"rows"`
-			}
-			err := f.gcp.DoAs(ctx, "POST", "https://www.googleapis.com/webmasters/v3/sites/"+url.PathEscape(e.URL)+"/searchAnalytics/query", f.cfg.QuotaProject, body, &r)
-			mu.Lock()
-			defer mu.Unlock()
+			days, err := f.scQuery(ctx, e.URL, "date", 0)
 			if err != nil {
+				mu.Lock()
 				if firstErr == nil {
 					firstErr = err
 				}
+				mu.Unlock()
 				return
 			}
+			// The breakdowns are extras: without them the daily series still shows.
+			queries, _ := f.scQuery(ctx, e.URL, "query", 250)
+			pages, _ := f.scQuery(ctx, e.URL, "page", 250)
+
 			clicks := 0.0
-			for _, x := range r.Rows {
+			for _, x := range days {
 				clicks += x.Clicks
 			}
-			daily := byDate(len(r.Rows), func(i int) (string, float64) {
-				if len(r.Rows[i].Keys) == 0 {
+			daily := byDate(len(days), func(i int) (string, float64) {
+				if len(days[i].Keys) == 0 {
 					return "", 0
 				}
-				return r.Rows[i].Keys[0], r.Rows[i].Impressions
+				return days[i].Keys[0], days[i].Impressions
 			})
-			s := out[domain] // a domain property and a URL-prefix one for the same site: keep the bigger
-			if s.Daily == nil || sum(daily) > s.Total {
-				out[domain] = Series{Name: "Google search", Source: "Search Console", Daily: daily, Total: sum(daily), Human: true,
-					Text: fmt.Sprintf("%s clicks from %s search impressions", compact(clicks), compact(sum(daily)))}
+			s := Series{Name: "Google search", Source: "Search Console", Daily: daily, Total: sum(daily), Human: true,
+				Text:   fmt.Sprintf("%s %s from %s search impressions", compact(clicks), plural(clicks, "click", "clicks"), compact(sum(daily))),
+				Search: searchDetail(domain, queries, pages)}
+			mu.Lock()
+			defer mu.Unlock()
+			if old := out[domain]; old.Daily == nil || s.Total > old.Total { // a domain property and a URL-prefix one for the same site: keep the bigger
+				out[domain] = s
 			}
 		}()
 	}
@@ -553,6 +557,95 @@ func (f *Fleet) searchConsole(ctx context.Context) (map[string]Series, error) {
 		return nil, firstErr
 	}
 	return out, nil
+}
+
+// scRow is one row of a Search Analytics answer: Keys holds the dimension's value.
+type scRow struct {
+	Keys        []string `json:"keys"`
+	Clicks      float64  `json:"clicks"`
+	Impressions float64  `json:"impressions"`
+	Position    float64  `json:"position"`
+}
+
+// scQuery asks Search Console for the traffic window grouped by one dimension (date,
+// query or page). limit 0 leaves the API's default (1,000 rows).
+func (f *Fleet) scQuery(ctx context.Context, site, dimension string, limit int) ([]scRow, error) {
+	today := time.Now()
+	body := map[string]any{"startDate": today.AddDate(0, 0, -(trafficDays - 1)).Format("2006-01-02"), "endDate": today.Format("2006-01-02"),
+		"dimensions": []string{dimension}}
+	if limit > 0 {
+		body["rowLimit"] = limit
+	}
+	var r struct {
+		Rows []scRow `json:"rows"`
+	}
+	err := f.gcp.DoAs(ctx, "POST", "https://www.googleapis.com/webmasters/v3/sites/"+url.PathEscape(site)+"/searchAnalytics/query", f.cfg.QuotaProject, body, &r)
+	return r.Rows, err
+}
+
+// SearchDetail: how Google search brings people to a site over the last 30 days. Google
+// leaves out rare searches to protect privacy, so the queries never add up to the total.
+type SearchDetail struct {
+	Queries []SearchRow `json:"queries,omitempty"` // what people searched when the site showed up
+	Pages   []SearchRow `json:"pages,omitempty"`   // which of its pages showed up
+}
+
+type SearchRow struct {
+	Key         string  `json:"key"`
+	Clicks      float64 `json:"clicks"`
+	Impressions float64 `json:"impressions"`
+	Position    float64 `json:"position"` // average rank in the results, 1 = top
+}
+
+// searchTop is how many searches and pages a site's detail keeps.
+const searchTop = 10
+
+// searchDetail keeps the top searches and pages, most clicks first, then most shown. Pages
+// on the site itself are shown as paths.
+func searchDetail(domain string, queries, pages []scRow) *SearchDetail {
+	top := func(rows []scRow, key func(string) string) []SearchRow {
+		var out []SearchRow
+		for _, r := range rows {
+			if len(r.Keys) == 0 || r.Keys[0] == "" {
+				continue
+			}
+			out = append(out, SearchRow{Key: key(r.Keys[0]), Clicks: r.Clicks, Impressions: r.Impressions, Position: math.Round(r.Position*10) / 10})
+		}
+		sort.SliceStable(out, func(i, j int) bool {
+			if out[i].Clicks != out[j].Clicks {
+				return out[i].Clicks > out[j].Clicks
+			}
+			if out[i].Impressions != out[j].Impressions {
+				return out[i].Impressions > out[j].Impressions
+			}
+			return out[i].Key < out[j].Key
+		})
+		if len(out) > searchTop {
+			out = out[:searchTop]
+		}
+		return out
+	}
+	d := &SearchDetail{
+		Queries: top(queries, func(q string) string { return q }),
+		Pages: top(pages, func(p string) string {
+			u, err := url.Parse(p)
+			if err != nil || strings.TrimPrefix(u.Host, "www.") != domain {
+				return strings.TrimPrefix(strings.TrimPrefix(p, "https://"), "http://")
+			}
+			path := u.Path
+			if path == "" {
+				path = "/"
+			}
+			if u.RawQuery != "" {
+				path += "?" + u.RawQuery
+			}
+			return path
+		}),
+	}
+	if len(d.Queries) == 0 && len(d.Pages) == 0 {
+		return nil
+	}
+	return d
 }
 
 // doJSON runs a request and decodes a 2xx JSON answer into out.
@@ -567,4 +660,52 @@ func doJSON(c *http.Client, req *http.Request, out any) error {
 		return fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(b[:min(len(b), 200)])))
 	}
 	return json.Unmarshal(b, out)
+}
+
+// Pins: sites you keep at the top of Traffic, saved on the server so every device
+// shows the same order.
+
+func (f *Fleet) loadPins() {
+	var sites []string
+	readJSON(f.pinsPath, &sites)
+	f.pins = map[string]bool{}
+	for _, s := range sites {
+		f.pins[s] = true
+	}
+}
+
+// pinnedLocked lists the pinned sites, sorted. Callers hold f.mu.
+func (f *Fleet) pinnedLocked() []string {
+	out := make([]string, 0, len(f.pins))
+	for s := range f.pins {
+		out = append(out, s)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// Pin keeps a site at the top of Traffic, or lets it go back to its place.
+func (f *Fleet) Pin(site string, pinned bool) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if pinned {
+		f.pins[site] = true
+	} else {
+		delete(f.pins, site)
+	}
+	b, _ := json.Marshal(f.pinnedLocked())
+	return os.WriteFile(f.pinsPath, append(b, '\n'), 0o600)
+}
+
+// validPinSite: a host name, as the Traffic rows name sites.
+func validPinSite(s string) bool {
+	if s == "" || len(s) > 253 {
+		return false
+	}
+	for _, c := range s {
+		if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '.' || c == '-') {
+			return false
+		}
+	}
+	return true
 }
