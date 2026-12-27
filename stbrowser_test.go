@@ -194,12 +194,38 @@ func accountTabs(t *testing.T, b *stBrowser) int {
 			if b.accountPage(p.URL) {
 				n++
 			}
-			blank = blank || p.URL == "" || p.URL == "about:blank"
+			blank = blank || blankPage(p.URL)
 		}
 		if !blank || i == 50 {
+			if n != 1 {
+				t.Logf("tabs (sign-in tab %s): %+v", b.signTab, pages)
+			}
 			return n
 		}
 		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+func TestPickSignTab(t *testing.T) {
+	const acct = "https://account.smartthings.com/tokens"
+	for name, tc := range map[string]struct {
+		signTab string
+		pages   []cdpPage
+		want    string
+	}{
+		"no tabs":                     {"", nil, ""},
+		"fresh Chrome":                {"", []cdpPage{{"a", "about:blank"}}, "a"},
+		"tab with no URL yet":         {"", []cdpPage{{"a", ""}}, "a"},
+		"last tab still loading":      {"b", []cdpPage{{"a", "about:blank"}, {"b", ""}}, "b"},
+		"last tab beats another":      {"b", []cdpPage{{"a", acct}, {"b", acct}}, "b"},
+		"account beats blank":         {"", []cdpPage{{"a", "about:blank"}, {"b", acct}}, "b"},
+		"last tab went elsewhere":     {"a", []cdpPage{{"a", "https://example.com/"}, {"b", acct}}, "b"},
+		"someone else's page is kept": {"", []cdpPage{{"a", "https://example.com/"}}, ""},
+	} {
+		b := &stBrowser{base: "https://account.smartthings.com", signTab: tc.signTab}
+		if got := b.pickSignTab(tc.pages); got != tc.want {
+			t.Errorf("%s: kept %q, want %q", name, got, tc.want)
+		}
 	}
 }
 

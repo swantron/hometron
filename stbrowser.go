@@ -546,18 +546,19 @@ func (b *stBrowser) ShowSignIn(ctx context.Context) error {
 		return err
 	}
 	defer c.disconnect()
-	pages, _ := c.pages(ctx)
-	keep := ""
-	for _, p := range pages {
-		if p.ID == b.signTab && b.accountPage(p.URL) {
-			keep = p.ID
+	pages, err := c.pages(ctx)
+	for i := 0; i < 20 && err == nil && len(pages) == 0; i++ { // a Chrome just started may not list its tab yet
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(100 * time.Millisecond):
 		}
+		pages, err = c.pages(ctx)
 	}
-	for _, p := range pages {
-		if keep == "" && (b.accountPage(p.URL) || p.URL == "about:blank") {
-			keep = p.ID
-		}
+	if err != nil {
+		return err
 	}
+	keep := b.pickSignTab(pages)
 	for _, p := range pages {
 		if p.ID != keep && b.accountPage(p.URL) {
 			c.closeTab(p.ID)
@@ -584,6 +585,31 @@ func (b *stBrowser) ShowSignIn(ctx context.Context) error {
 	c.call(ctx, "", "Target.activateTarget", map[string]any{"targetId": keep}, nil)
 	return nil
 }
+
+// pickSignTab chooses the tab ShowSignIn reuses: the one from last time, even if it is still
+// loading, else an account tab, else a blank one. "" means open a new tab.
+func (b *stBrowser) pickSignTab(pages []cdpPage) string {
+	account, blank := "", ""
+	for _, p := range pages {
+		isAccount, isBlank := b.accountPage(p.URL), blankPage(p.URL)
+		if p.ID == b.signTab && (isAccount || isBlank) {
+			return p.ID
+		}
+		if account == "" && isAccount {
+			account = p.ID
+		}
+		if blank == "" && isBlank {
+			blank = p.ID
+		}
+	}
+	if account != "" {
+		return account
+	}
+	return blank
+}
+
+// blankPage: a tab that hasn't loaded anything yet (Chrome can list one with no URL at all).
+func blankPage(u string) bool { return u == "" || u == "about:blank" }
 
 // Sign-in steps, as SignInStep reports them.
 const (
