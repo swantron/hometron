@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // fakeAccount mimics account.smartthings.com: /tokens needs a session cookie (else it
@@ -140,7 +141,12 @@ func TestRenewPATWithChrome(t *testing.T) {
 	if err := b.ShowSignIn(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if s := b.SignInStep(ctx); s != stepTokens {
+	s := b.SignInStep(ctx)
+	for i := 0; i < 50 && s != stepTokens; i++ { // the tab list lags the navigation
+		time.Sleep(100 * time.Millisecond)
+		s = b.SignInStep(ctx)
+	}
+	if s != stepTokens {
 		t.Errorf("step once signed in = %q", s)
 	}
 	// Samsung's side lapses: the session still works for now, but the round trip says so.
@@ -170,20 +176,31 @@ func TestRenewPATWithChrome(t *testing.T) {
 	}
 }
 
+// accountTabs counts the account tabs once every tab has left about:blank: Chrome's tab
+// list lags a navigation, so counting right away can miss one.
 func accountTabs(t *testing.T, b *stBrowser) int {
 	c, err := b.connect(context.Background(), false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer c.disconnect()
-	pages, _ := c.pages(context.Background())
-	n := 0
-	for _, p := range pages {
-		if b.accountPage(p.URL) {
-			n++
+	for i := 0; ; i++ {
+		pages, err := c.pages(context.Background())
+		if err != nil {
+			t.Fatal(err)
 		}
+		n, blank := 0, false
+		for _, p := range pages {
+			if b.accountPage(p.URL) {
+				n++
+			}
+			blank = blank || p.URL == "" || p.URL == "about:blank"
+		}
+		if !blank || i == 50 {
+			return n
+		}
+		time.Sleep(100 * time.Millisecond)
 	}
-	return n
 }
 
 func TestSignInStep(t *testing.T) {
