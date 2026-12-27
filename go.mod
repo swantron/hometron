@@ -1,3 +1,3 @@
 module github.com/swantron/hometron
 
-go 1.24
+go 1.26.12
