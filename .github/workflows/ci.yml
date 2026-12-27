@@ -1,7 +1,8 @@
 name: CI
 
 # Quality gate only: `make deploy` ships the binary to the server.
-# Runs on macOS because that is what hometron runs on.
+# Runs on Linux because macOS runners can take too long to start; the build step
+# still cross-compiles the macOS binary.
 
 on:
   push:
@@ -13,7 +14,7 @@ permissions:
 
 jobs:
   test:
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
 

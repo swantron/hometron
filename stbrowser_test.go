@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -95,7 +96,11 @@ func (f *fakeAccount) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func TestRenewPATWithChrome(t *testing.T) {
-	if _, err := os.Stat(chromeBin); err != nil || testing.Short() {
+	bin := chromeBin
+	if runtime.GOOS == "linux" { // CI
+		bin = "/usr/bin/google-chrome"
+	}
+	if _, err := os.Stat(bin); err != nil || testing.Short() {
 		t.Skip("needs Google Chrome")
 	}
 	f := &fakeAccount{tokens: []map[string]any{{"authKey": "mine", "deviceName": "Hometron"}}} // the person's own token
@@ -103,7 +108,7 @@ func TestRenewPATWithChrome(t *testing.T) {
 	defer srv.Close()
 	profile, _ := os.MkdirTemp("", "hometron-st-")
 	defer os.RemoveAll(profile) // best effort: Chrome may still be tidying up
-	b := &stBrowser{bin: chromeBin, profile: profile, base: srv.URL, headless: true}
+	b := &stBrowser{bin: bin, profile: profile, base: srv.URL, headless: true}
 	defer b.Quit()
 	ctx := context.Background()
 
