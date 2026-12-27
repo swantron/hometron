@@ -1,0 +1,32 @@
+name: CI
+
+# Quality gate only: `make deploy` ships the binary to the server.
+# Runs on macOS because that is what hometron runs on.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Format check
+        run: test -z "$(gofmt -l .)" || { gofmt -d .; exit 1; }
+
+      - name: Vet and test
+        run: make test
+
+      - name: Build
+        run: make build
