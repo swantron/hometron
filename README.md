@@ -190,6 +190,8 @@ Each is a file in `~/nest/` (chmod 600). Leave it out and that feature stays off
     fold into the main one).
   - Cloud Run: successful requests per service, on the domain that points at it. Services no domain
     points at (webhooks, scheduled functions) are backend jobs and left out.
+  - Page views a Cloud Run site counts itself, if its project has a log-based metric named
+    `page_views` (curbspec does). It counts from the day the metric was made.
   - Firebase Auth and Firestore: people signed in (per day, and so far this month) and documents
     saved. These belong to the project's app site: the busiest Firebase site other than the project's
     default one, or set it with `"apps": {"my-project": "app.example.com"}` in `fleet.json`.
@@ -201,8 +203,8 @@ Each is a file in `~/nest/` (chmod 600). Leave it out and that feature stays off
     account can see is read.
     Each site also gets its top 10 searches and pages, with clicks, times shown and average rank.
 
-  Hosting bytes and Cloud Run requests include crawlers; sign-ins, saves, search and Vercel visitors
-  are people. Sites on GitHub Pages, Vercel or a bare VM show why they have no numbers.
+  Hosting bytes and Cloud Run requests include crawlers; sign-ins, saves, search, page views
+  and Vercel visitors are people. Sites on GitHub Pages, Vercel or a bare VM show why they have no numbers.
   The page shows the people counts; hosting bytes and Cloud Run requests (which also count
   hometron's own once-a-minute site checks) appear with "raw traffic" ticked. The star by a site
   keeps it at the top on every device (saved in `<state>/traffic-pins.json`).

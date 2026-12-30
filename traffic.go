@@ -21,6 +21,7 @@ import (
 //
 //	Firebase Hosting  bytes served per custom domain (crawlers included)
 //	Cloud Run         successful requests per service (crawlers included)
+//	Page counts       page views a site logs itself: a log-based metric named page_views
 //	Firebase Auth     people signed in: per day, and so far this month
 //	Firestore         documents written (people saving things)
 //	Vercel            visitors and pageviews from Web Analytics: <state>/vercel.json (see vercel.go)
@@ -273,6 +274,7 @@ func (f *Fleet) runDomains() map[string]string {
 type projectMetrics struct {
 	hosting map[string][]float64 // "site|domain" -> bytes served
 	runs    map[string][]float64 // "service|2xx" -> requests
+	views   map[string][]float64 // service -> page views the site counted itself
 	dau     map[string][]float64 // "" -> sign-ins per day
 	writes  map[string][]float64 // "" -> Firestore writes per day
 	mau     float64              // people signed in so far this month
@@ -283,7 +285,7 @@ func (f *Fleet) fetchProjectMetrics(ctx context.Context, p string, pr *gcpWebPro
 	var m projectMetrics
 	now := time.Now().UTC().Truncate(time.Minute)
 	var wg sync.WaitGroup
-	wg.Add(5)
+	wg.Add(6)
 	go func() {
 		defer wg.Done()
 		if len(pr.sites) > 0 {
@@ -294,6 +296,12 @@ func (f *Fleet) fetchProjectMetrics(ctx context.Context, p string, pr *gcpWebPro
 		defer wg.Done()
 		if len(pr.runs) > 0 {
 			m.runs = f.metricDaily(ctx, p, "run.googleapis.com/request_count", "resource.label.service_name", "metric.label.response_code_class")
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		if len(pr.runs) > 0 {
+			m.views = f.metricDaily(ctx, p, "logging.googleapis.com/user/page_views", "resource.label.service_name")
 		}
 	}()
 	go func() {
@@ -346,6 +354,9 @@ func (f *Fleet) projectTraffic(ctx context.Context, p string, pr *gcpWebProject,
 		site := runDomain[svc+" ("+p+")"]
 		if site == "" {
 			continue
+		}
+		if v := m.views[svc]; sum(v) > 0 {
+			t.put(site, p, Series{Name: "page views", Source: "Page counts", Daily: v, Human: true, Text: compact(sum(v)) + plural(sum(v), " page view", " page views")})
 		}
 		t.put(site, p, Series{Name: "requests", Source: "Cloud Run", Daily: v, Text: compact(sum(v)) + plural(sum(v), " request", " requests")})
 	}
@@ -459,7 +470,7 @@ func (f *Fleet) addQuietSites(t *trafficTable, vercelOff map[string]bool) {
 // seriesRank: people first, then search, then raw traffic.
 func seriesRank(s Series) int {
 	switch s.Source {
-	case "Vercel Web Analytics":
+	case "Vercel Web Analytics", "Page counts":
 		return 0
 	case "Firebase Auth":
 		return 1
